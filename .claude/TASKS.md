@@ -23,10 +23,13 @@
       ok/incomplete/retryable/fatal — **построено по реальному выводу CLI 2.1.220**
 - [x] `src/driver/worktree` — git worktree lifecycle (create/merge/destroy/reconcile)
 - [x] fake `claude` бинарь + 38 unit-тестов (success/max_turns/429/rate_limit/crash/timeout/abort) — зелёные
-- [ ] первая TypeORM-миграция (нужен запущенный Postgres)
-- [ ] `src/engine` — planner (DAG), supervisor-loop, gate (typecheck/lint/test/build),
-      retry/budget-политика
-- [ ]   └─ unit-тесты: DAG-топосорт, retry→failed на MAX_ATTEMPTS, budget-каты
+- [x] первая TypeORM-миграция (SQL) + pg-mem round-trip тест схемы
+- [x] `src/engine` — planner (DAG-парсинг+валидация), gate (typecheck/lint/test/build
+      fail-fast), retry/budget-политика, supervisor `executeTask` (worktree→agent→
+      gate→policy→merge/destroy), ports для тестируемости
+- [x]   └─ 73 unit-теста: DAG-топосорт/cycle/ready/blocked, retry→failed на cap,
+      budget-каты, planner-валидация, gate fail-fast, supervisor happy/fail/retry
+- [ ] реальный прогон миграции на Postgres (нужен docker up)
 
 ## Инкремент 3 — API + очереди + realtime
 - [ ] `apps/api` — Nest: intake (текст/`.md`), CRUD проектов/задач, read-модели,
