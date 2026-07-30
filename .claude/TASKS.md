@@ -55,7 +55,8 @@
       стадии гейта, транскрипт событий)
 - [x] typecheck + prod-build зелёные; e2e-flow проверен через API (6/7 done, 1 failed,
       provider-retry + gate-retry + security-fail)
-- [ ] Playwright e2e-скрипт (нужен MCP/`@playwright/test` прогон)
+- [x] Playwright e2e (`@playwright/test`): 2 теста зелёные в реальном Chromium —
+      intake→live-run→security-fail(IDOR)→cost; webServer поднимает API+Vite
 
 ## Инкремент 5 — Telegram + полировка
 - [ ] `apps/tg-listener` — grammY, allowlist user id, spec → очередь
