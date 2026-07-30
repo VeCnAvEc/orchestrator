@@ -1,0 +1,84 @@
+import { randomUUID } from "node:crypto";
+import { newDb } from "pg-mem";
+import { DataSource } from "typeorm";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { TypeOrmStore } from "../src/api/store/typeorm-store";
+import { AgentRole, RunStatus, TaskStatus } from "../src/entities/enums";
+import { Event, Project, Run, Task } from "../src/entities";
+
+/** Validates the Postgres-backed store against an in-memory Postgres (pg-mem). */
+describe("TypeOrmStore (pg-mem)", () => {
+  let ds: DataSource;
+  let store: TypeOrmStore;
+
+  beforeEach(async () => {
+    const db = newDb();
+    for (const [name, impl] of [
+      ["version", () => "PostgreSQL 16.0 (pg-mem)"],
+      ["current_database", () => "bos_test"],
+      ["uuid_generate_v4", () => randomUUID()],
+      ["gen_random_uuid", () => randomUUID()],
+    ] as const) {
+      db.public.registerFunction({ name, returns: (name.includes("uuid") ? "uuid" : "text") as never, implementation: impl, impure: true });
+    }
+    ds = db.adapters.createTypeormDataSource({
+      type: "postgres",
+      entities: [Project, Task, Run, Event],
+      synchronize: false,
+    }) as DataSource;
+    await ds.initialize();
+    await ds.synchronize();
+    store = new TypeOrmStore(ds);
+  });
+
+  afterEach(async () => {
+    await ds?.destroy();
+  });
+
+  it("persists projects/tasks and aggregates progress + cost", async () => {
+    const project = await store.createProject("CRM", "spec", 25_000_000);
+    expect(project.status).toBe("planning");
+
+    const t1 = await store.createTask({ projectId: project.id, title: "schema", description: "db", role: AgentRole.Backend });
+    await store.createTask({ projectId: project.id, title: "api", description: "crud", role: AgentRole.Backend });
+
+    // Complete one task with telemetry.
+    await store.patchTask(t1.id, { status: TaskStatus.Done, costMicroUsd: "12300", tokensIn: "100", tokensOut: "50" });
+
+    const p = await store.getProject(project.id);
+    expect(p?.taskCount).toBe(2);
+    expect(p?.doneCount).toBe(1);
+    expect(p?.progress).toBe(0.5);
+    expect(p?.costMicroUsd).toBe(12300);
+    expect(p?.tokensIn).toBe(100);
+  });
+
+  it("records runs and an ordered event transcript", async () => {
+    const project = await store.createProject("P", "s", 0);
+    const task = await store.createTask({ projectId: project.id, title: "t", description: "d" });
+
+    const run = await store.startRun({ taskId: task.id, attempt: 1, role: AgentRole.Backend, model: "sonnet" });
+    await store.patchRun(run.id, { status: RunStatus.Success, outcome: "ok", costMicroUsd: "999", numTurns: 3 });
+
+    await store.appendEvent(run.id, "system", { subtype: "init" });
+    await store.appendEvent(run.id, "result", { subtype: "success" });
+
+    const runs = await store.listRuns(task.id);
+    expect(runs).toHaveLength(1);
+    expect(runs[0].outcome).toBe("ok");
+    expect(runs[0].costMicroUsd).toBe(999);
+
+    const events = await store.listEvents(run.id);
+    expect(events.map((e) => e.seq)).toEqual([0, 1]);
+    expect(events.map((e) => e.type)).toEqual(["system", "result"]);
+  });
+
+  it("emits store events for the gateway", async () => {
+    const seen: string[] = [];
+    store.on((e) => seen.push(e.kind));
+    const project = await store.createProject("P", "s", 0);
+    await store.createTask({ projectId: project.id, title: "t", description: "d" });
+    expect(seen).toContain("project.updated");
+    expect(seen).toContain("task.updated");
+  });
+});
