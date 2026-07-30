@@ -14,15 +14,18 @@
 - [x] `.claude/TZ.md` + `.claude/TASKS.md`
 - [x] git init + push в origin (VeCnAvEc/orchestrator)
 
-## Инкремент 2 — Ядро бэка (Nest monorepo + driver + engine)
-- [~] `backend/` Nest-monorepo: package.json, tsconfig, nest-cli.json, eslint/jest
-- [~] `libs/entities` — TypeORM: Project, Task, Run, Event + data-source + первая миграция
-- [~] `libs/common` — типизированный ConfigService, логгер, загрузка manifest, денилист
-- [~] `libs/driver` — спавн `claude` CLI в git-worktree; парсер stream-json
-      (токены/total_cost_usd/num_turns); классификация ошибок (retryable/fatal)
-- [ ]   └─ fake `claude` бинарь + unit-тесты драйвера (success/429/exit!=0/обрыв)
-- [ ] `libs/engine` — planner (DAG), supervisor-loop, gate (typecheck/lint/test/build),
-      retry/budget-политика, worktree lifecycle (create/merge/destroy)
+## Инкремент 2 — Ядро бэка (driver + entities + engine)
+- [x] `backend/` TS-проект: package.json, tsconfig, vitest (Nest-обвязка — в Инкр.3)
+- [x] `src/entities` — TypeORM: Project, Task, Run, Event + data-source
+- [x] `src/driver/denylist` — compile + guard (denylist > allowlist, deny-by-default)
+- [x] `src/driver` — спавн `claude` CLI (prompt через stdin, strip API-ключа, timeout/abort);
+      парсер stream-json (токены/total_cost_usd/num_turns/modelUsage); классификация
+      ok/incomplete/retryable/fatal — **построено по реальному выводу CLI 2.1.220**
+- [x] `src/driver/worktree` — git worktree lifecycle (create/merge/destroy/reconcile)
+- [x] fake `claude` бинарь + 38 unit-тестов (success/max_turns/429/rate_limit/crash/timeout/abort) — зелёные
+- [ ] первая TypeORM-миграция (нужен запущенный Postgres)
+- [ ] `src/engine` — planner (DAG), supervisor-loop, gate (typecheck/lint/test/build),
+      retry/budget-политика
 - [ ]   └─ unit-тесты: DAG-топосорт, retry→failed на MAX_ATTEMPTS, budget-каты
 
 ## Инкремент 3 — API + очереди + realtime
