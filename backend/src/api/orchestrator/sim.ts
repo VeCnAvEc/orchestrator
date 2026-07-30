@@ -30,8 +30,10 @@ function hash(s: string): number {
 /** Plausible, deterministic token/cost numbers for a run. */
 export function simUsage(key: string, attempt: number) {
   const h = hash(`${key}:${attempt}`);
+  // Use unsigned shift: `h >> 8` would go negative for h > 2^31 (signed 32-bit),
+  // producing negative tokens/cost.
   const tokensIn = 800 + (h % 4200);
-  const tokensOut = 300 + ((h >> 8) % 2600);
+  const tokensOut = 300 + ((h >>> 8) % 2600);
   // fake per-token micro-USD rate (input cheap, output dear) — mirrors real pricing shape
   const costMicroUsd = tokensIn * 3 + tokensOut * 15;
   return { tokensIn, tokensOut, costMicroUsd };

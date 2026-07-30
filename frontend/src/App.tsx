@@ -1,0 +1,38 @@
+import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
+import { LiveProvider, useLive } from "./live";
+import ProjectsPage from "./pages/ProjectsPage";
+import RunDetailPage from "./pages/RunDetailPage";
+import TasksPage from "./pages/TasksPage";
+import { ConnDot } from "./ui";
+
+function TopBar() {
+  const live = useLive();
+  return (
+    <header className="sticky top-0 z-40 border-b border-slate-800 bg-slate-950/80 backdrop-blur">
+      <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-3">
+        <Link to="/" className="flex items-center gap-2">
+          <span className="grid h-7 w-7 place-items-center rounded-lg bg-emerald-500 font-bold text-slate-950">B</span>
+          <span className="font-semibold">BOS Orchestrator</span>
+        </Link>
+        <ConnDot connected={live.connected} />
+      </div>
+    </header>
+  );
+}
+
+export default function App() {
+  return (
+    <BrowserRouter>
+      <LiveProvider>
+        <TopBar />
+        <main>
+          <Routes>
+            <Route path="/" element={<ProjectsPage />} />
+            <Route path="/projects/:id" element={<TasksPage />} />
+            <Route path="/projects/:id/tasks/:taskId" element={<RunDetailPage />} />
+          </Routes>
+        </main>
+      </LiveProvider>
+    </BrowserRouter>
+  );
+}

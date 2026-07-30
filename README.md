@@ -109,13 +109,35 @@ workspace/               git repos the orchestrator builds INTO (gitignored)
 | **Testing** | gate's test stage + agents extending the test base |
 | **Factory** | the whole spec → prod loop |
 
-## Run (once scaffolding lands)
+## Quick start (zero-setup demo)
+
+The default demo runs fully in-memory with a deterministic **simulated agent** — no
+Postgres, no Docker, no subscription spend — yet drives the real engine (planner →
+supervisor → gate → policy → retries → budgets).
 
 ```bash
-docker compose -f infra/docker-compose.yml up -d       # postgres + redis
-cd backend && npm i && npm run migration:run
-npm run start:orchestrator & npm run start:api          # daemon + API
-cd ../frontend && npm i && npm run dev                  # http://localhost:5173
+# 1) API (NestJS) on :3000
+cd backend && npm i && npm run start:api
+
+# 2) Frontend (Vite) on :5173  (proxies /api + /socket.io to the API)
+cd frontend && npm i && npm run dev
+# open http://localhost:5173 → New project → watch the board run live
 ```
 
-Status: **Increment 1 — foundation (infra + agents).** Backend/engine/frontend land next.
+Backend tests + typecheck:
+
+```bash
+cd backend && npm run typecheck && npm test     # 73 tests: driver, engine, schema
+```
+
+## Production path (real agents + Postgres)
+
+```bash
+docker compose -f infra/docker-compose.yml up -d   # postgres + redis
+cd backend && npm run migration:run                # apply the schema
+# swap SimAgent → the claude CLI driver, in-memory store → TypeORM (see roadmap)
+```
+
+Status: **Increments 1–4 done** — foundation, agent driver, engine, DB/migrations,
+NestJS API + live WebSocket board, React frontend. Next: BullMQ workers + TypeORM
+adapter (prod), Telegram intake, real-agent run. See `.claude/TASKS.md`.

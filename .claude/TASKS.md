@@ -44,12 +44,18 @@
 - [ ] прод-своп: BullMQ воркеры + TypeORM-стор + reconcile (snapshot recovery)
 - [ ] бюджеты проекта в транзакциях (прод-путь)
 
-## Инкремент 4 — Frontend
-- [ ] `frontend/` Vite+React+Tailwind+Framer; типизированный api-слой; WS-хук (TanStack Query)
-- [ ] Страница Tasks (канбан, живые статусы, токены/$, фидбек)
-- [ ] Страница Projects (прогресс-бар, cost-to-date, новый проект)
-- [ ] Страница Run detail (транскрипт, результаты гейта, разбивка стоимости)
-- [ ] Playwright e2e happy-path
+## Инкремент 4 — Frontend  ✅ (собирается, работает live)
+- [x] `frontend/` Vite+React+Tailwind+Framer; типизированный api-слой; WS live-store
+      (socket.io, патчит стор без поллинга); vite-proxy на :3000
+- [x] Страница Projects (карточки, прогресс-бар, cost/tokens, «New project» с
+      вставкой ТЗ / загрузкой .md / бюджетом)
+- [x] Страница Tasks (канбан Planned/In progress/Done/Failed, живые статусы с Framer,
+      попытки, токены/$, фидбек на done/failed)
+- [x] Страница Run detail (список прогонов-попыток, модель, outcome, токены/$/turns,
+      стадии гейта, транскрипт событий)
+- [x] typecheck + prod-build зелёные; e2e-flow проверен через API (6/7 done, 1 failed,
+      provider-retry + gate-retry + security-fail)
+- [ ] Playwright e2e-скрипт (нужен MCP/`@playwright/test` прогон)
 
 ## Инкремент 5 — Telegram + полировка
 - [ ] `apps/tg-listener` — grammY, allowlist user id, spec → очередь
