@@ -46,7 +46,10 @@
       (snapshot-recovery, unit-тесты), `queue/task-runner` (BullMQ Queue+Worker+
       reconcile, bounded concurrency, retry-re-enqueue), реальный claude-драйвер
       адаптер (ClaudeAgent/RealGate/RealWorktree) + тест через fake-бинарь
-- [ ] TypeOrmStore (async persistence) + провязка в live-loop (следующий шаг)
+- [x] TypeOrmStore (async Postgres persistence) — валидирован на pg-mem (CRUD +
+      агрегация + событийная шина); осталась провязка в live-loop (await-рефактор)
+- [ ] активация прод-пути: DataSource + await-store в оркестраторе, старт TaskRunner
+      с reconcile (нужен Redis/Postgres = виртуализация для Docker)
 - [ ] бюджеты проекта в транзакциях (прод-путь)
 
 ## Инкремент 4 — Frontend  ✅ (собирается, работает live)
