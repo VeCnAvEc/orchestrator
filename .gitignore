@@ -1,0 +1,14 @@
+node_modules/
+dist/
+build/
+.env
+.env.local
+*.log
+
+# Target repos the orchestrator builds into + agent worktrees — never commit
+workspace/
+!workspace/.gitkeep
+
+# Playwright
+test-results/
+playwright-report/
