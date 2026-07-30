@@ -41,7 +41,12 @@
 - [x] SimAgent/SimGate — детерминированная симуляция (без подписки/git): показывает
       provider-retry (429), gate-retry с фидбеком, security-fail после капа
 - [x] API поднимается (ts-node, decorator-metadata), маршруты + WS работают
-- [ ] прод-своп: BullMQ воркеры + TypeORM-стор + reconcile (snapshot recovery)
+- [x] прод-своп (инфра, компилируется; запуск ждёт Redis/Postgres = виртуализация):
+      `IStore` интерфейс (StoreService реализует), `engine/reconcile.planRecovery`
+      (snapshot-recovery, unit-тесты), `queue/task-runner` (BullMQ Queue+Worker+
+      reconcile, bounded concurrency, retry-re-enqueue), реальный claude-драйвер
+      адаптер (ClaudeAgent/RealGate/RealWorktree) + тест через fake-бинарь
+- [ ] TypeOrmStore (async persistence) + провязка в live-loop (следующий шаг)
 - [ ] бюджеты проекта в транзакциях (прод-путь)
 
 ## Инкремент 4 — Frontend  ✅ (собирается, работает live)

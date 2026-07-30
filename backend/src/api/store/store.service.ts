@@ -14,6 +14,7 @@ import {
   StoreEvent,
   TaskView,
 } from "./types";
+import { IStore } from "./store.interface";
 
 /**
  * In-memory store + event bus. It is the single source of truth for the default
@@ -22,7 +23,7 @@ import {
  * implementation of the same surface is the production swap.
  */
 @Injectable()
-export class StoreService {
+export class StoreService implements IStore {
   private readonly bus = new EventEmitter();
   private readonly projects = new Map<string, ProjectView>();
   private readonly tasks = new Map<string, TaskView>();
