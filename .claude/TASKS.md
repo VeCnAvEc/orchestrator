@@ -31,12 +31,18 @@
       budget-каты, planner-валидация, gate fail-fast, supervisor happy/fail/retry
 - [ ] реальный прогон миграции на Postgres (нужен docker up)
 
-## Инкремент 3 — API + очереди + realtime
-- [ ] `apps/api` — Nest: intake (текст/`.md`), CRUD проектов/задач, read-модели,
-      WebSocket-gateway (task.updated / run.event / project.progress)
-- [ ] `apps/orchestrator` — BullMQ воркеры: plan-queue, task-run-queue, gate;
-      reconcile на старте (snapshot recovery)
-- [ ] Проводка бюджетов проекта (spentUsd, каты) в транзакциях
+## Инкремент 3 — API + realtime (NestJS)
+- [x] `src/api` — NestJS: intake (POST /api/projects, текст/`.md`), read-модели
+      проектов/задач/прогонов/событий, bounded DTO-валидация
+- [x] WebSocket-gateway (socket.io) — live `store` события (task/run/project/event)
+- [x] in-memory store + event bus (zero-setup demo; TypeORM-адаптер = прод-своп)
+- [x] OrchestratorService — планирует спеку и гоняет ДВИЖОК (executeTask/policy/gate)
+      с bounded concurrency; телеметрия токенов/USD в стор
+- [x] SimAgent/SimGate — детерминированная симуляция (без подписки/git): показывает
+      provider-retry (429), gate-retry с фидбеком, security-fail после капа
+- [x] API поднимается (ts-node, decorator-metadata), маршруты + WS работают
+- [ ] прод-своп: BullMQ воркеры + TypeORM-стор + reconcile (snapshot recovery)
+- [ ] бюджеты проекта в транзакциях (прод-путь)
 
 ## Инкремент 4 — Frontend
 - [ ] `frontend/` Vite+React+Tailwind+Framer; типизированный api-слой; WS-хук (TanStack Query)

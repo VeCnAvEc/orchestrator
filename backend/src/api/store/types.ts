@@ -1,0 +1,74 @@
+import { AgentRole, ProjectStatus, RunStatus, TaskStatus } from "../../entities/enums";
+
+/** In-memory view models the API serves + streams. Mirror the ORM entities but are
+ *  plain objects (the default demo runs without Postgres; the TypeORM adapter is the
+ *  prod swap). Money is micro-USD; the frontend divides by 1e6. */
+
+export interface ProjectView {
+  id: string;
+  name: string;
+  spec: string;
+  status: ProjectStatus;
+  progress: number;
+  taskCount: number;
+  doneCount: number;
+  failedCount: number;
+  tokensIn: number;
+  tokensOut: number;
+  costMicroUsd: number;
+  budgetMicroUsd: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TaskView {
+  id: string;
+  projectId: string;
+  title: string;
+  description: string;
+  acceptance: string;
+  role: AgentRole;
+  status: TaskStatus;
+  attempts: number;
+  deps: string[];
+  feedback: string | null;
+  tokensIn: number;
+  tokensOut: number;
+  costMicroUsd: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RunView {
+  id: string;
+  taskId: string;
+  attempt: number;
+  role: AgentRole;
+  model: string | null;
+  status: RunStatus;
+  outcome: string | null;
+  numTurns: number;
+  durationMs: number;
+  tokensIn: number;
+  tokensOut: number;
+  costMicroUsd: number;
+  gateResult: Record<string, unknown> | null;
+  startedAt: string;
+  endedAt: string | null;
+}
+
+export interface EventView {
+  id: string;
+  runId: string;
+  seq: number;
+  type: string;
+  payload: Record<string, unknown>;
+  ts: string;
+}
+
+/** Event bus payloads (StoreService → gateway → clients). */
+export type StoreEvent =
+  | { kind: "project.updated"; project: ProjectView }
+  | { kind: "task.updated"; task: TaskView }
+  | { kind: "run.updated"; run: RunView }
+  | { kind: "run.event"; runId: string; event: EventView };
