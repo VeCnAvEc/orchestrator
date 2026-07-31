@@ -6,12 +6,21 @@ import {
   Inject,
   NotFoundException,
   Param,
+  Patch,
   Post,
 } from "@nestjs/common";
+import { IsBoolean, IsOptional } from "class-validator";
 import { OrchestratorService } from "../orchestrator/orchestrator.service";
 import { RepoAdoptionError } from "../orchestrator/workspace";
 import { IStore, STORE } from "../store/store.interface";
 import { CreateProjectDto } from "./dto";
+
+/** What a human may change about a running project. Today: how far agents may act. */
+export class UpdateProjectPolicyDto {
+  @IsOptional()
+  @IsBoolean()
+  allowPush?: boolean;
+}
 
 @Controller("api/projects")
 export class ProjectsController {
@@ -46,6 +55,19 @@ export class ProjectsController {
     const p = await this.store.getProject(id);
     if (!p) throw new NotFoundException(`project ${id} not found`);
     return p;
+  }
+
+  /**
+   * Project policy. `allowPush` lifts the denylist's push ban for this project only —
+   * pushing is the one agent action that leaves the machine, so it is explicit,
+   * per project, and off until a human turns it on.
+   */
+  @Patch(":id/policy")
+  async policy(@Param("id") id: string, @Body() dto: UpdateProjectPolicyDto) {
+    if (!(await this.store.getProject(id))) throw new NotFoundException(`project ${id} not found`);
+    return this.store.patchProject(id, {
+      ...(dto.allowPush !== undefined ? { allowPush: dto.allowPush } : {}),
+    });
   }
 
   @Get(":id/tasks")

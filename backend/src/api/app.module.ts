@@ -4,10 +4,12 @@ import { OrchestratorService } from "./orchestrator/orchestrator.service";
 import { ProjectsController } from "./projects/projects.controller";
 import { StoreModule } from "./store/store.module";
 import { TasksController } from "./tasks/tasks.controller";
+import { CredentialsController } from "../credentials/credentials.controller";
+import { CredentialsService } from "../credentials/credentials.service";
 
 @Module({
   imports: [StoreModule],
-  controllers: [ProjectsController, TasksController],
-  providers: [OrchestratorService, EventsGateway],
+  controllers: [ProjectsController, TasksController, CredentialsController],
+  providers: [OrchestratorService, EventsGateway, CredentialsService],
 })
 export class AppModule {}

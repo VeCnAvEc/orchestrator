@@ -25,10 +25,23 @@ function readStdin() {
   });
 }
 
+/**
+ * A project may be granted an exemption from specific denylist patterns (today: pushing,
+ * when the project has credentials and `allowPush`). The list arrives in the environment
+ * the CLI was started with — an agent exporting this inside its own shell does not
+ * change the environment this hook is spawned with.
+ */
+const exempt = new Set(
+  (process.env.BOS_DENYLIST_EXEMPT ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean),
+);
+
 const patterns = (() => {
   try {
     const manifest = JSON.parse(readFileSync(join(REPO_ROOT, "agents", "manifest.json"), "utf8"));
-    return manifest.denylist?.patterns ?? [];
+    return (manifest.denylist?.patterns ?? []).filter((p) => !exempt.has(p));
   } catch {
     return [];
   }

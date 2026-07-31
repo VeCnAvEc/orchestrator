@@ -59,6 +59,8 @@ export interface ClaudeAgentOptions {
   tools?: string[];
   /** Install the command denylist hook (default: true). */
   denylist?: boolean;
+  /** Extra environment for the agent process — granted credentials live here. */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** AgentPort backed by the claude CLI driver. */
@@ -82,6 +84,7 @@ export class ClaudeAgent implements AgentPort {
       // The worktree + denylist are the sandbox, so a coding run skips prompts.
       permissionMode: this.opts.permissionMode ?? "bypassPermissions",
       extraArgs,
+      env: this.opts.env,
       onEvent: this.opts.onEvent,
     });
   }

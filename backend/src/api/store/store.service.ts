@@ -66,6 +66,7 @@ export class StoreService implements IStore {
       baseBranch: null,
       planMode: null,
       changeSlug: null,
+      allowPush: false,
       createdAt: this.now(),
       updatedAt: this.now(),
     };

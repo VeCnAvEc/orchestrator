@@ -1,5 +1,6 @@
 import { BrowserRouter, Link, Route, Routes } from "react-router-dom";
 import { LiveProvider, useLive } from "./live";
+import CredentialsPage from "./pages/CredentialsPage";
 import ProjectsPage from "./pages/ProjectsPage";
 import RunDetailPage from "./pages/RunDetailPage";
 import TasksPage from "./pages/TasksPage";
@@ -14,7 +15,12 @@ function TopBar() {
           <span className="grid h-7 w-7 place-items-center rounded-lg bg-emerald-500 font-bold text-slate-950">B</span>
           <span className="font-semibold">BOS Orchestrator</span>
         </Link>
-        <ConnDot connected={live.connected} />
+        <div className="flex items-center gap-4">
+          <Link to="/credentials" className="text-sm text-slate-400 hover:text-slate-200">
+            Credentials
+          </Link>
+          <ConnDot connected={live.connected} />
+        </div>
       </div>
     </header>
   );
@@ -28,6 +34,7 @@ export default function App() {
         <main>
           <Routes>
             <Route path="/" element={<ProjectsPage />} />
+            <Route path="/credentials" element={<CredentialsPage />} />
             <Route path="/projects/:id" element={<TasksPage />} />
             <Route path="/projects/:id/tasks/:taskId" element={<RunDetailPage />} />
           </Routes>

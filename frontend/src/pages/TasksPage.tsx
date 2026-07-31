@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { api } from "../api";
 import { tokens, usd } from "../format";
 import { useLive } from "../live";
 import { Task, TaskStatus } from "../types";
@@ -12,6 +13,38 @@ const COLUMNS: { key: string; title: string; match: (s: TaskStatus) => boolean }
   { key: "done", title: "Done", match: (s) => s === "done" },
   { key: "failed", title: "Failed", match: (s) => s === "failed" },
 ];
+
+/**
+ * Per-project agent powers. Pushing is the one action that leaves this machine, so it
+ * is off until a human turns it on — and it only works if a credential (SSH key or
+ * token) was stored for the project.
+ */
+function ProjectPolicy({ projectId, allowPush }: { projectId: string; allowPush: boolean }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="mt-2 flex items-center gap-3 text-xs">
+      <label className="flex items-center gap-1.5 text-slate-400">
+        <input
+          type="checkbox"
+          checked={allowPush}
+          disabled={busy}
+          onChange={async (e) => {
+            setBusy(true);
+            try {
+              await api.setPolicy(projectId, { allowPush: e.target.checked });
+            } finally {
+              setBusy(false);
+            }
+          }}
+        />
+        agents may <span className="font-mono">git push</span>
+      </label>
+      <Link to={`/credentials?projectId=${projectId}`} className="text-slate-400 hover:text-slate-200">
+        credentials →
+      </Link>
+    </div>
+  );
+}
 
 export default function TasksPage() {
   const { id } = useParams<{ id: string }>();
@@ -37,8 +70,10 @@ export default function TasksPage() {
             <p className="mt-1 text-xs text-slate-400">
               {project.doneCount}/{project.taskCount} done
               {project.failedCount > 0 && <span className="text-rose-400"> · {project.failedCount} failed</span>}
+              {project.planMode === "delta" && <span className="text-sky-300"> · delta on an existing repo</span>}
             </p>
           )}
+          {project && id && <ProjectPolicy projectId={id} allowPush={Boolean(project.allowPush)} />}
         </div>
         {project && (
           <div className="flex items-center gap-6">

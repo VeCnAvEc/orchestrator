@@ -93,6 +93,7 @@ export class TypeOrmStore implements IStore {
       baseBranch: p.baseBranch ?? null,
       planMode: (p.planMode as ProjectView["planMode"]) ?? null,
       changeSlug: p.changeSlug ?? null,
+      allowPush: Boolean(p.allowPush),
       createdAt: iso(p.createdAt),
       updatedAt: iso(p.updatedAt),
     };
@@ -149,6 +150,7 @@ export class TypeOrmStore implements IStore {
       ...(patch.baseBranch !== undefined ? { baseBranch: patch.baseBranch } : {}),
       ...(patch.planMode !== undefined ? { planMode: patch.planMode } : {}),
       ...(patch.changeSlug !== undefined ? { changeSlug: patch.changeSlug } : {}),
+      ...(patch.allowPush !== undefined ? { allowPush: patch.allowPush } : {}),
       ...(patch.budgetMicroUsd !== undefined ? { budgetMicroUsd: big(patch.budgetMicroUsd) } : {}),
     };
     if (Object.keys(entityPatch).length) await this.projects.update(id, entityPatch);

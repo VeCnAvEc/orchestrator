@@ -1,7 +1,7 @@
 import { DataSource } from "typeorm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { Event, Project, Run, Task } from "../src/entities";
-import { InitialSchema1730000000000 } from "../src/migrations/1730000000000-InitialSchema";
+import { MIGRATIONS } from "../src/migrations";
 import { TypeOrmStore } from "../src/api/store/typeorm-store";
 import { TaskStatus } from "../src/entities/enums";
 import { loadConfig } from "../src/common/env";
@@ -33,7 +33,7 @@ beforeAll(async () => {
     type: "postgres",
     url: config.databaseUrl,
     entities: [Project, Task, Run, Event],
-    migrations: [InitialSchema1730000000000],
+    migrations: MIGRATIONS,
     migrationsRun: true,
     synchronize: false,
     logging: false,

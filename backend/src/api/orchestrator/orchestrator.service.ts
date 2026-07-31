@@ -15,6 +15,9 @@ import { Budgets, DagTask, Plan, PlanMode } from "../../engine/types";
 import { AppConfig, repoRoot } from "../../common/env";
 import { roleProfile } from "../../common/manifest";
 import { attemptMemory, MemoryPort, renderMemory } from "../../memory";
+import { makeRedactor, redactDeep, Redactor } from "../../common/redact";
+import { CredentialsService } from "../../credentials/credentials.service";
+import { materializeGrants, MaterializedCredentials } from "../../credentials/agent-env";
 import { IStore, STORE } from "../store/store.interface";
 import { CONFIG, MEMORY } from "../store/store.module";
 import { ProjectView, TaskView } from "../store/types";
@@ -57,11 +60,14 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
   private dispatcher!: Dispatcher;
   /** Tasks handed to the dispatcher and not yet terminal — dedupes re-dispatch. */
   private readonly inflight = new Set<string>();
+  /** Per-run secret scrubber, built from the credentials that run was granted. */
+  private readonly redactors = new Map<string, Redactor>();
 
   constructor(
     @Inject(STORE) private readonly store: IStore,
     @Inject(CONFIG) private readonly config: AppConfig,
     @Inject(MEMORY) private readonly memory: MemoryPort,
+    private readonly credentials: CredentialsService,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -327,9 +333,14 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
 
     let res: Awaited<ReturnType<typeof executeTask>>;
     let worktree: RecordingWorktree | null = null;
+    let credentials: MaterializedCredentials | undefined;
     try {
       const ports = await this.portsFor(project, task, run.id, attempt);
       worktree = ports.worktree instanceof RecordingWorktree ? ports.worktree : null;
+      credentials = ports.credentials;
+      // Everything this run persists goes through the redactor: transcript, gate
+      // output, feedback, memory. A granted token must not survive in the UI or the DB.
+      this.redactors.set(run.id, makeRedactor(ports.credentials?.secrets ?? []));
       if (this.config.runner !== "claude") {
         await this.store.appendEvent(run.id, "assistant", { text: `Working on: ${task.title}` });
         // Simulated runs are instant; a small delay makes the board watchable.
@@ -347,7 +358,13 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       });
     } catch (e) {
       return this.handleAttemptError(task, run.id, attempt, budgets, before, e as Error);
+    } finally {
+      await credentials?.cleanup();
     }
+
+    const redact = this.redactors.get(run.id) ?? makeRedactor();
+    res.feedback = redact(res.feedback);
+    if (res.gate) res.gate = redactDeep(res.gate, redact);
 
     const t = res.telemetry;
     const costMicro = toMicroUsd(t.costUsd);
@@ -391,6 +408,8 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     // Learn from what actually happened (evidence, not the agent's self-report).
     await this.rememberAttempt(project, task, run.id, attempt, res, worktree);
 
+    this.releaseRun(run.id);
+
     if (res.decision.action === "merge") {
       await this.finishTask(task, TaskStatus.Done, attempt, { feedback: null, ...totals });
       return {};
@@ -425,12 +444,14 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     err: Error,
   ): Promise<AttemptResult> {
     this.log.error(`attempt ${attempt} of task ${task.id} threw: ${err.message}`);
+    const redact = this.redactors.get(runId) ?? makeRedactor();
+    this.releaseRun(runId);
     await this.store.patchRun(runId, {
       status: RunStatus.Failed,
       outcome: "retryable",
       endedAt: new Date().toISOString(),
     });
-    await this.store.appendEvent(runId, "error", { message: err.message });
+    await this.store.appendEvent(runId, "error", { message: redact(err.message) });
 
     const decision = decide({
       outcome: "retryable",
@@ -441,7 +462,7 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       projectSpentUsd: before.spentMicroUsd / 1e6,
       projectBudgetUsd: before.budgetMicroUsd / 1e6,
     });
-    const feedback = `[${decision.action}] ${decision.reason}\n\ninfrastructure error: ${err.message}`;
+    const feedback = redact(`[${decision.action}] ${decision.reason}\n\ninfrastructure error: ${err.message}`);
     if (decision.action === "retry") {
       await this.store.patchTask(task.id, {
         status: TaskStatus.Queued,
@@ -455,6 +476,11 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** Persist a terminal task state, then let the DAG move on. */
+  /** Forget a finished run's scrubber (the values are gone with the process anyway). */
+  private releaseRun(runId: string): void {
+    this.redactors.delete(runId);
+  }
+
   private async finishTask(
     task: TaskView,
     status: TaskStatus.Done | TaskStatus.Failed,
@@ -515,7 +541,12 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     task: TaskView,
     runId: string,
     attempt: number,
-  ): Promise<{ agent: AgentPort; gate: GatePort; worktree: WorktreePort }> {
+  ): Promise<{
+    agent: AgentPort;
+    gate: GatePort;
+    worktree: WorktreePort;
+    credentials?: MaterializedCredentials;
+  }> {
     if (this.config.runner === "claude") {
       const target = await this.ensureRepo(project);
       const profile = roleProfile(task.role, {
@@ -523,8 +554,23 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
         defaultModel: this.config.defaultModel,
       });
       const constitution = await readConstitution(target.repoDir);
+
+      // Credentials are resolved per run and per role, and are the only reason this
+      // agent process differs from a bare one. Their values are also what the run's
+      // redactor scrubs from everything the run persists.
+      const grants = await this.credentials.grantsFor(project.id, task.role, runId);
+      const credentials = await materializeGrants(grants, { allowPush: project.allowPush });
+      if (credentials.names.length) {
+        await this.store.appendEvent(runId, "credentials", {
+          granted: credentials.names,
+          push: project.allowPush ? "allowed" : "blocked",
+        });
+      }
+
       return {
+        credentials,
         agent: new ClaudeAgent({
+          env: credentials.env,
           model: profile.model,
           // The constitution binds every role: it rides in the system prompt, not in
           // the task text an agent might skim past.
@@ -549,7 +595,8 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
   /** Persist a stream-json event as a compact transcript entry (payloads are bounded). */
   private async recordStreamEvent(runId: string, e: StreamEvent): Promise<void> {
     try {
-      await this.store.appendEvent(runId, String(e.type ?? "event"), compactEvent(e));
+      const redact = this.redactors.get(runId) ?? makeRedactor();
+      await this.store.appendEvent(runId, String(e.type ?? "event"), redactDeep(compactEvent(e), redact));
     } catch (err) {
       this.log.warn(`dropping transcript event: ${(err as Error).message}`);
     }
@@ -582,7 +629,14 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
         numTurns: res.telemetry.numTurns,
         feedback: res.feedback,
       });
-      await this.memory.remember({ projectId: project.id, taskId: task.id, runId, facts, episode });
+      const redact = this.redactors.get(runId) ?? makeRedactor();
+      await this.memory.remember({
+        projectId: project.id,
+        taskId: task.id,
+        runId,
+        facts: redactDeep(facts, redact),
+        episode: redactDeep(episode, redact),
+      });
       await this.store.appendEvent(runId, "memory", {
         wrote: facts.length,
         episode: episode.title,

@@ -163,6 +163,18 @@ switch (scenario) {
     finish(0);
     break;
 
+  // Reports back whatever the orchestrator put in the agent's environment — used to
+  // prove that a granted credential actually reaches the agent process.
+  case "env_echo":
+    out({
+      ...resultBase,
+      subtype: "success",
+      is_error: false,
+      result: `TEST_SECRET_TOKEN=${process.env.TEST_SECRET_TOKEN ?? ""} GIT_SSH_COMMAND=${process.env.GIT_SSH_COMMAND ?? ""}`,
+    });
+    finish(0);
+    break;
+
   default:
     finish(0);
 }

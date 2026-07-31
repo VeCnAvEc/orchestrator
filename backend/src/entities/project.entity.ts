@@ -46,6 +46,10 @@ export class Project {
   @Column({ type: "text", nullable: true })
   changeSlug!: string | null;
 
+  /** May agents push from this project's repo? Off by default — pushing leaves the machine. */
+  @Column({ type: "boolean", default: false })
+  allowPush!: boolean;
+
   /** Project-level budget cap, integer micro-USD. */
   @Column({ type: "bigint", default: 0 })
   budgetMicroUsd!: string;

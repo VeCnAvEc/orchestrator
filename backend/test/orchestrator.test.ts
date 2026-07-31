@@ -4,6 +4,7 @@ import { StoreService } from "../src/api/store/store.service";
 import { AppConfig } from "../src/common/env";
 import { ProjectStatus, TaskStatus } from "../src/entities/enums";
 import { NullMemory } from "../src/memory";
+import { CredentialsService } from "../src/credentials/credentials.service";
 import { TaskView } from "../src/api/store/types";
 
 /**
@@ -39,7 +40,7 @@ function testConfig(over: Partial<AppConfig> = {}): AppConfig {
 
 async function boot(config = testConfig()) {
   const store = new StoreService();
-  const svc = new OrchestratorService(store, config, new NullMemory());
+  const svc = new OrchestratorService(store, config, new NullMemory(), new CredentialsService(null));
   await svc.onModuleInit();
   return { store, svc };
 }
@@ -150,7 +151,7 @@ describe("orchestrator (sim runner, in-memory store)", () => {
       store.emptyTask(project.id, { title: "already done", status: TaskStatus.Done }),
     );
 
-    const svc = new OrchestratorService(store, testConfig(), new NullMemory());
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory(), new CredentialsService(null));
     await svc.onModuleInit(); // boots the dispatcher and runs recovery
     const settledProject = await settled(store, project.id);
     await svc.onModuleDestroy();
@@ -178,7 +179,7 @@ describe("orchestrator (sim runner, in-memory store)", () => {
       store.emptyTask(project.id, { title: "release", status: TaskStatus.Planned, deps: [failing.id] }),
     );
 
-    const svc = new OrchestratorService(store, testConfig(), new NullMemory());
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory(), new CredentialsService(null));
     await svc.onModuleInit();
     await settled(store, project.id);
     await svc.onModuleDestroy();

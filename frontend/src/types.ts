@@ -24,6 +24,8 @@ export interface Project {
   planMode?: "greenfield" | "delta" | null;
   /** Change proposal committed to the target repo (delta mode). */
   changeSlug?: string | null;
+  /** Whether agents of this project may `git push` (off by default). */
+  allowPush?: boolean;
   createdAt: string;
   updatedAt: string;
 }
@@ -91,3 +93,18 @@ export type StoreEvent =
   | { kind: "task.updated"; task: Task }
   | { kind: "run.updated"; run: Run }
   | { kind: "run.event"; runId: string; event: RunEvent };
+
+export type CredentialKind = "env" | "ssh";
+
+/** What the API exposes about a stored credential — a mask, never the value. */
+export interface Credential {
+  id: string;
+  projectId: string | null;
+  name: string;
+  kind: CredentialKind;
+  description: string;
+  roles: string[];
+  hint: string;
+  lastUsedAt: string | null;
+  createdAt: string;
+}

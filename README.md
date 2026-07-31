@@ -66,6 +66,8 @@ backend/                 NestJS + TypeORM + BullMQ (npm)
   src/entities/          TypeORM entities · src/migrations/ schema
   src/memory/            agent memory: bi-temporal fact graph (Postgres), episodes,
                          Qdrant client, local embeddings, evidence → facts
+  src/credentials/       sealed secret store, per-project/per-role grants, delivery
+                         to the agent process (env vars, SSH key, push exemption)
   src/common/            config (.env loader), agents/manifest.json loader, keyed mutex
   src/tg/                grammY Telegram listener → intake API
   scripts/smoke-agent.ts one real agent run, end to end, for a few cents
@@ -144,6 +146,33 @@ decided. An agent claiming "I refactored the parser" never becomes a fact; the d
 The recalled block is bounded and injected into the task prompt, and every write/recall
 is recorded in the run transcript (`memory` events) so you can see what the agent knew.
 
+## Credentials
+
+Agents sometimes need a token (GitHub, npm, a test database) or an SSH key. Those are
+stored through the board's **Credentials** page and handled as follows:
+
+- **Sealed at rest** — AES-256-GCM with a master key that lives outside the database
+  (`CREDENTIALS_KEY`). Without that key the credentials API is *disabled*, never
+  downgraded to plaintext.
+- **Write-only API** — values go in; only a mask (`ghp••••1a2b`) comes back. There is no
+  endpoint that returns a stored secret.
+- **Scoped** — per project (or shared across projects) and per role, mirroring the tool
+  grants in the manifest: the security role can hold a key the frontend role never sees.
+- **Delivered, not written down** — `env` credentials become environment variables of
+  the agent process. An SSH key given as a *path* is used where it already lives; pasted
+  key material is written to a `0600` file in a private temp dir **outside every
+  repository** (so it cannot be committed) and deleted when the run ends. Git is pointed
+  at it with `GIT_SSH_COMMAND`, leaving `~/.ssh/config` alone.
+- **Redacted everywhere** — every value granted to a run is scrubbed from that run's
+  transcript, gate output, feedback and memory, together with a shape-based pass that
+  catches token formats the orchestrator never stored (`ghp_…`, `sk-ant-…`, private-key
+  blocks, `https://user:token@host`).
+- **Audited** — each grant is stamped (`lastUsedAt`, which run) and recorded in the run
+  transcript by name.
+
+`git push` stays blocked by the denylist until a human turns on **allow push** for a
+specific project; that lifts the ban for that project only, and only for pushing.
+
 ## Reliability (prod, not demo-ware)
 
 - **Telemetry** — every run persists its transcript (stream-json events), gate results,
@@ -200,7 +229,7 @@ cd frontend && npm i && npm run dev
 Checks:
 
 ```bash
-cd backend  && npm run typecheck && npm run lint && npm test   # 128 tests
+cd backend  && npm run typecheck && npm run lint && npm test   # 153 tests
 cd frontend && npm run build && npx playwright test            # 2 e2e specs
 ```
 

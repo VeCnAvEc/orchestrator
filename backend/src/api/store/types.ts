@@ -26,6 +26,8 @@ export interface ProjectView {
   planMode: PlanMode | null;
   /** Slug of the change proposal committed to the target repo (delta mode). */
   changeSlug: string | null;
+  /** Whether agents of this project may `git push` (off by default). */
+  allowPush: boolean;
   createdAt: string;
   updatedAt: string;
 }
