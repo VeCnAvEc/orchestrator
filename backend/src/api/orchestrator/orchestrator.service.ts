@@ -268,6 +268,109 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     this.log.log(`project ${projectId} resumed`);
   }
 
+  /**
+   * Revive a task a human wants another go at. Attempts start over and the task is
+   * granted a fresh allowance (its old spend stays on the record — the cap becomes
+   * `role cap + boost`), because a task that died on the money cap would otherwise die
+   * again on the first check. Whatever its last attempt committed is still on its
+   * branch, so the retry continues from there.
+   *
+   * Tasks that were only failed because this one failed ("Blocked: …") come back with it.
+   */
+  async retryTask(taskId: string, opts: { moreUsd?: number } = {}): Promise<{ revived: string[] }> {
+    const task = await this.store.getTask(taskId);
+    if (!task) throw new Error(`task ${taskId} not found`);
+    const project = await this.store.getProject(task.projectId);
+    if (!project) throw new Error(`project ${task.projectId} not found`);
+
+    const revived = await this.revive(task, opts.moreUsd);
+    const cascade = await this.reviveBlockedDependents(task.projectId);
+    const all = [...revived, ...cascade];
+
+    if (project.status === ProjectStatus.Done || project.status === ProjectStatus.Failed) {
+      await this.store.patchProject(project.id, { status: ProjectStatus.Running });
+    }
+    await this.dispatchReady(project.id);
+    this.log.log(`revived ${all.length} task(s) in project ${project.id}`);
+    return { revived: all };
+  }
+
+  /** Revive every failed task of a project — the one-click fix for a cascade. */
+  async retryFailed(projectId: string, opts: { moreUsd?: number } = {}): Promise<{ revived: string[] }> {
+    const tasks = await this.store.listTasks(projectId);
+    const revived: string[] = [];
+    for (const task of tasks.filter((t) => t.status === TaskStatus.Failed)) {
+      revived.push(...(await this.revive(task, opts.moreUsd)));
+    }
+    if (revived.length) {
+      await this.store.patchProject(projectId, { status: ProjectStatus.Running });
+      await this.dispatchReady(projectId);
+    }
+    this.log.log(`revived ${revived.length} failed task(s) in project ${projectId}`);
+    return { revived };
+  }
+
+  /**
+   * Restart the whole project: every task goes back to `planned` with a fresh attempt
+   * count and allowance. The plan, the run history and the telemetry are kept — this is
+   * "run it again", not "plan it again" (that is a new intake).
+   */
+  async restart(projectId: string, opts: { moreUsd?: number } = {}): Promise<{ revived: string[] }> {
+    const tasks = await this.store.listTasks(projectId);
+    const revived: string[] = [];
+    for (const task of tasks) {
+      if (task.status === TaskStatus.Running) continue; // leave a live run alone
+      revived.push(...(await this.revive(task, opts.moreUsd, true)));
+    }
+    await this.store.patchProject(projectId, { status: ProjectStatus.Running });
+    await this.dispatchReady(projectId);
+    this.log.log(`restarted project ${projectId} (${revived.length} task(s))`);
+    return { revived };
+  }
+
+  private async revive(task: TaskView, moreUsd?: number, includeDone = false): Promise<string[]> {
+    if (!includeDone && task.status !== TaskStatus.Failed) return [];
+    if (task.status === TaskStatus.Running) return [];
+
+    const profile = roleProfile(task.role, {
+      budgets: this.config.budgets,
+      defaultModel: this.config.defaultModel,
+    });
+    const grant = toMicroUsd(moreUsd ?? profile.budgets.maxUsdPerTask);
+    this.inflight.delete(task.id);
+    await this.store.patchTask(task.id, {
+      status: TaskStatus.Planned,
+      attempts: 0,
+      budgetBoostMicroUsd: task.budgetBoostMicroUsd + grant,
+      feedback: task.feedback
+        ? `[revived by an operator — another $${(grant / 1e6).toFixed(2)} granted]\n\n${task.feedback}`
+        : null,
+    });
+    return [task.id];
+  }
+
+  /** Bring back tasks that only failed because a prerequisite did. */
+  private async reviveBlockedDependents(projectId: string): Promise<string[]> {
+    const revived: string[] = [];
+    for (;;) {
+      const tasks = await this.store.listTasks(projectId);
+      const byId = new Map(tasks.map((t) => [t.id, t]));
+      const wave = tasks.filter(
+        (t) =>
+          t.status === TaskStatus.Failed &&
+          (t.feedback ?? "").startsWith("Blocked:") &&
+          t.deps.some((d) => byId.get(d)?.status !== TaskStatus.Failed),
+      );
+      if (!wave.length) break;
+      for (const t of wave) {
+        this.inflight.delete(t.id);
+        await this.store.patchTask(t.id, { status: TaskStatus.Planned, attempts: 0, feedback: null });
+        revived.push(t.id);
+      }
+    }
+    return revived;
+  }
+
   /** A stopped project neither dispatches nor starts an attempt. */
   private async isStopped(projectId: string): Promise<boolean> {
     const project = await this.store.getProject(projectId);
@@ -372,10 +475,11 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       budgets: this.config.budgets,
       defaultModel: this.config.defaultModel,
     });
+    // A revived task carries the extra allowance a human granted it.
+    const boostUsd = task.budgetBoostMicroUsd / 1e6;
+    const withBoost: Budgets = { ...profile.budgets, maxUsdPerTask: profile.budgets.maxUsdPerTask + boostUsd };
     const budgets: Budgets =
-      this.config.runner === "claude"
-        ? profile.budgets
-        : { ...profile.budgets, maxAttempts: SIM_MAX_ATTEMPTS };
+      this.config.runner === "claude" ? withBoost : { ...withBoost, maxAttempts: SIM_MAX_ATTEMPTS };
 
     await this.store.patchTask(taskId, { status: TaskStatus.Running });
     const run = await this.store.startRun({

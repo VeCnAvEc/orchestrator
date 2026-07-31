@@ -177,12 +177,29 @@ stored through the board's **Credentials** page and handled as follows:
 `git push` stays blocked by the denylist until a human turns on **allow push** for a
 specific project; that lifts the ban for that project only, and only for pushing.
 
-## Stopping, resuming, and not losing work
+## Controlling a run from the board
 
-- **Stop** on the project page halts dispatch and kills the agents running right now.
-  Whatever they committed stays on their task branches.
+- **Stop** halts dispatch and kills the agents running right now. Whatever they
+  committed stays on their task branches.
 - **Resume** picks the project back up; a task whose branch survived continues from it
   instead of redoing (and re-paying for) the same work.
+- **↻ retry** on a failed task revives it: attempts start over, it is granted a fresh
+  allowance (the old spend stays on the record — the effective cap becomes
+  `role cap + granted`), and it continues from its branch. Tasks that failed only
+  because that one did ("Blocked: …") come back with it.
+- **↻ Retry N failed** does the same for every failed task at once — the usual fix after
+  one failure cascaded through the DAG.
+- **⟲ Restart project** re-runs the whole plan. The plan, the runs and the telemetry are
+  kept; this is "run it again", not "plan it again" (that is a new intake).
+
+### Metrics
+
+`GET /api/projects/:id/stats` (and the **Metrics** panel on the board) computes from the
+run history, not from counters: runs and attempts, gate pass rate and which stage rejects
+work most, how many runs were cut off at a limit, cost and tokens broken down **by role
+and by model**, average cost per completed task, budget usage, elapsed vs. in-agent time —
+and **how much was spent without producing a merge**, which is the number that tells you
+whether the caps and the plan are sized right.
 - A task stopped by a cap ends with a **handover report** in its feedback: the commits
   that landed and the files they touch, the gate state at that moment, the agent's last
   message, what the acceptance criteria still ask for, and the exact `git log` command to
@@ -250,7 +267,7 @@ cd frontend && npm i && npm run dev
 Checks:
 
 ```bash
-cd backend  && npm run typecheck && npm run lint && npm test   # 158 tests
+cd backend  && npm run typecheck && npm run lint && npm test   # 161 tests
 cd frontend && npm run build && npx playwright test            # 2 e2e specs
 ```
 

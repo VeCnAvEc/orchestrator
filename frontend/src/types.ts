@@ -30,6 +30,41 @@ export interface Project {
   updatedAt: string;
 }
 
+export interface Bucket {
+  runs: number;
+  costMicroUsd: number;
+  tokensIn: number;
+  tokensOut: number;
+  durationMs: number;
+}
+
+/** Aggregates for the metrics panel (GET /api/projects/:id/stats). */
+export interface ProjectStats {
+  projectId: string;
+  status: ProjectStatus;
+  tasks: {
+    total: number;
+    byStatus: Record<string, number>;
+    retried: number;
+    attempts: number;
+    boosted: number;
+    boostMicroUsd: number;
+  };
+  runs: { total: number; success: number; failed: number; byOutcome: Record<string, number>; cutOff: number };
+  gate: { ran: number; passed: number; failed: number; passRate: number; failedStages: Record<string, number> };
+  cost: {
+    totalMicroUsd: number;
+    budgetMicroUsd: number;
+    budgetUsed: number;
+    wastedMicroUsd: number;
+    avgPerDoneTaskMicroUsd: number;
+    byRole: Record<string, Bucket>;
+    byModel: Record<string, Bucket>;
+  };
+  tokens: { in: number; out: number };
+  time: { createdAt: string; updatedAt: string; elapsedMs: number; agentMs: number; longestRunMs: number };
+}
+
 export interface Task {
   id: string;
   projectId: string;
@@ -44,6 +79,8 @@ export interface Task {
   tokensIn: number;
   tokensOut: number;
   costMicroUsd: number;
+  /** Extra allowance granted by an operator revive, on top of the role cap. */
+  budgetBoostMicroUsd?: number;
   createdAt: string;
   updatedAt: string;
 }

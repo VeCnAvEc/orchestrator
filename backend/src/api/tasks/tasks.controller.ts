@@ -1,9 +1,35 @@
-import { Controller, Get, Inject, NotFoundException, Param } from "@nestjs/common";
+import { Body, Controller, Get, Inject, NotFoundException, Param, Post } from "@nestjs/common";
+import { IsNumber, IsOptional, Max, Min } from "class-validator";
+import { OrchestratorService } from "../orchestrator/orchestrator.service";
 import { IStore, STORE } from "../store/store.interface";
+
+/** Reviving a task grants it another allowance; the amount is explicit and bounded. */
+export class RetryTaskDto {
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  moreUsd?: number;
+}
 
 @Controller("api")
 export class TasksController {
-  constructor(@Inject(STORE) private readonly store: IStore) {}
+  constructor(
+    @Inject(STORE) private readonly store: IStore,
+    private readonly orchestrator: OrchestratorService,
+  ) {}
+
+  /**
+   * Bring a failed task back: attempts start over, it gets a fresh allowance, and it
+   * continues from the branch its last attempt left (if that attempt was cut off or
+   * stopped by a cap). Tasks that failed only because this one did come back too.
+   */
+  @Post("tasks/:id/retry")
+  async retry(@Param("id") id: string, @Body() dto: RetryTaskDto) {
+    if (!(await this.store.getTask(id))) throw new NotFoundException(`task ${id} not found`);
+    const { revived } = await this.orchestrator.retryTask(id, { moreUsd: dto.moreUsd });
+    return { revived: revived.length, task: await this.store.getTask(id) };
+  }
 
   @Get("tasks/:id")
   async task(@Param("id") id: string) {

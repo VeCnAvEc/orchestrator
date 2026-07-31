@@ -46,6 +46,8 @@ export interface TaskView {
   tokensIn: number;
   tokensOut: number;
   costMicroUsd: number;
+  /** Extra USD (micro) granted to this task by a human revive, on top of the role cap. */
+  budgetBoostMicroUsd: number;
   createdAt: string;
   updatedAt: string;
 }

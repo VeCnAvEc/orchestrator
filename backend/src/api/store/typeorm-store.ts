@@ -68,6 +68,7 @@ export class TypeOrmStore implements IStore {
       tokensIn: n(t.tokensIn),
       tokensOut: n(t.tokensOut),
       costMicroUsd: n(t.costMicroUsd),
+      budgetBoostMicroUsd: n(t.budgetBoostMicroUsd),
       createdAt: iso(t.createdAt),
       updatedAt: iso(t.updatedAt),
     };
@@ -200,6 +201,7 @@ export class TypeOrmStore implements IStore {
         tokensIn: big(t.tokensIn ?? 0),
         tokensOut: big(t.tokensOut ?? 0),
         costMicroUsd: big(t.costMicroUsd ?? 0),
+        budgetBoostMicroUsd: big(t.budgetBoostMicroUsd ?? 0),
       }),
     );
     const view = this.taskView(task);
@@ -227,6 +229,9 @@ export class TypeOrmStore implements IStore {
       ...(patch.tokensIn !== undefined ? { tokensIn: big(patch.tokensIn) } : {}),
       ...(patch.tokensOut !== undefined ? { tokensOut: big(patch.tokensOut) } : {}),
       ...(patch.costMicroUsd !== undefined ? { costMicroUsd: big(patch.costMicroUsd) } : {}),
+      ...(patch.budgetBoostMicroUsd !== undefined
+        ? { budgetBoostMicroUsd: big(patch.budgetBoostMicroUsd) }
+        : {}),
     };
     if (Object.keys(entityPatch).length) await this.tasks.update(id, entityPatch);
     const t = await this.tasks.findOne({ where: { id } });
@@ -253,6 +258,7 @@ export class TypeOrmStore implements IStore {
       tokensIn: 0,
       tokensOut: 0,
       costMicroUsd: 0,
+      budgetBoostMicroUsd: 0,
       ...fields,
     };
   }

@@ -6,6 +6,7 @@ import { tokens, usd } from "../format";
 import { useLive } from "../live";
 import { Task, TaskStatus } from "../types";
 import { ProgressBar, RoleBadge, Stat, StatusBadge } from "../ui";
+import StatsPanel from "./StatsPanel";
 
 const COLUMNS: { key: string; title: string; match: (s: TaskStatus) => boolean }[] = [
   { key: "planned", title: "Planned", match: (s) => s === "planned" },
@@ -13,6 +14,57 @@ const COLUMNS: { key: string; title: string; match: (s: TaskStatus) => boolean }
   { key: "done", title: "Done", match: (s) => s === "done" },
   { key: "failed", title: "Failed", match: (s) => s === "failed" },
 ];
+
+/** Reviving work costs money, so the buttons say how much they are granting. */
+function ProjectControls({
+  projectId,
+  status,
+  failedCount,
+  taskCount,
+}: {
+  projectId: string;
+  status: string;
+  failedCount: number;
+  taskCount: number;
+}) {
+  const [busy, setBusy] = useState<string | null>(null);
+  const run = async (what: string, fn: () => Promise<unknown>) => {
+    setBusy(what);
+    try {
+      await fn();
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <div className="flex items-center gap-2">
+      {failedCount > 0 && (
+        <button
+          disabled={busy !== null}
+          onClick={() => run("retry", () => api.retryFailed(projectId))}
+          className="rounded-lg border border-amber-600 px-3 py-1.5 text-xs font-medium text-amber-300 hover:bg-amber-600/10 disabled:opacity-50"
+          title="Bring every failed task back with a fresh allowance; each continues from its branch"
+        >
+          {busy === "retry" ? "…" : `↻ Retry ${failedCount} failed`}
+        </button>
+      )}
+      {taskCount > 0 && status !== "running" && (
+        <button
+          disabled={busy !== null}
+          onClick={() => {
+            if (!confirm("Run every task of this plan again? History and telemetry are kept.")) return;
+            void run("restart", () => api.restartProject(projectId));
+          }}
+          className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-slate-300 hover:border-slate-600 disabled:opacity-50"
+          title="Re-run the whole plan (the plan itself is not regenerated)"
+        >
+          {busy === "restart" ? "…" : "⟲ Restart project"}
+        </button>
+      )}
+    </div>
+  );
+}
 
 /**
  * Stop / resume. Stopping kills the agents that are running right now; whatever they
@@ -91,6 +143,9 @@ export default function TasksPage() {
   if (!id) return null;
   const project = live.projects[id];
   const tasks = Object.values(live.tasks).filter((t) => t.projectId === id);
+  // Metrics are aggregates, so they are refetched whenever the board moves.
+  const statsVersion =
+    tasks.reduce((n, t) => n + t.attempts + (t.status === "done" ? 1 : 0), 0) + (project?.doneCount ?? 0);
 
   return (
     <div className="mx-auto max-w-7xl px-6 py-8">
@@ -111,6 +166,12 @@ export default function TasksPage() {
         </div>
         {project && (
           <div className="flex items-center gap-6">
+            <ProjectControls
+              projectId={id!}
+              status={project.status}
+              failedCount={project.failedCount}
+              taskCount={project.taskCount}
+            />
             <RunControl projectId={id!} status={project.status} />
             <Stat label="Cost" value={usd(project.costMicroUsd)} />
             <Stat label="Tokens" value={tokens(project.tokensIn + project.tokensOut)} />
@@ -120,6 +181,8 @@ export default function TasksPage() {
           </div>
         )}
       </div>
+
+      {id && <StatsPanel projectId={id} version={statsVersion} />}
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
         {COLUMNS.map((col) => {
@@ -146,6 +209,7 @@ export default function TasksPage() {
 }
 
 function TaskCard({ task, projectId }: { task: Task; projectId: string }) {
+  const [busy, setBusy] = useState(false);
   return (
     <motion.div
       layout
@@ -164,10 +228,26 @@ function TaskCard({ task, projectId }: { task: Task; projectId: string }) {
         </div>
         <div className="mb-2 flex items-center gap-2">
           <StatusBadge status={task.status} />
-          {task.attempts > 0 && (
-            <span className="text-[11px] text-slate-500">
-              attempt {task.attempts}
-            </span>
+          {task.attempts > 0 && <span className="text-[11px] text-slate-500">attempt {task.attempts}</span>}
+          {task.status === "failed" && (
+            <button
+              disabled={busy}
+              onClick={async (e) => {
+                // The card is a link; reviving must not navigate away.
+                e.preventDefault();
+                e.stopPropagation();
+                setBusy(true);
+                try {
+                  await api.retryTask(task.id);
+                } finally {
+                  setBusy(false);
+                }
+              }}
+              className="ml-auto rounded border border-amber-600 px-1.5 py-0.5 text-[11px] text-amber-300 hover:bg-amber-600/10 disabled:opacity-50"
+              title="Revive this task with a fresh allowance; it continues from its branch"
+            >
+              {busy ? "…" : "↻ retry"}
+            </button>
           )}
         </div>
         {(task.status === "done" || task.status === "failed") && (

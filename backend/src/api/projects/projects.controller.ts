@@ -9,17 +9,27 @@ import {
   Patch,
   Post,
 } from "@nestjs/common";
-import { IsBoolean, IsOptional } from "class-validator";
+import { IsBoolean, IsNumber, IsOptional, Max, Min } from "class-validator";
 import { OrchestratorService } from "../orchestrator/orchestrator.service";
 import { RepoAdoptionError } from "../orchestrator/workspace";
 import { IStore, STORE } from "../store/store.interface";
 import { CreateProjectDto } from "./dto";
+import { computeStats } from "./stats";
 
 /** What a human may change about a running project. Today: how far agents may act. */
 export class UpdateProjectPolicyDto {
   @IsOptional()
   @IsBoolean()
   allowPush?: boolean;
+}
+
+/** Reviving work costs money, so the extra allowance is explicit and bounded. */
+export class RetryDto {
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(100)
+  moreUsd?: number;
 }
 
 @Controller("api/projects")
@@ -84,6 +94,30 @@ export class ProjectsController {
     if (!(await this.store.getProject(id))) throw new NotFoundException(`project ${id} not found`);
     await this.orchestrator.resume(id);
     return this.store.getProject(id);
+  }
+
+  /** Metrics for the board: where the time and the money went, and what was wasted. */
+  @Get(":id/stats")
+  async stats(@Param("id") id: string) {
+    const project = await this.store.getProject(id);
+    if (!project) throw new NotFoundException(`project ${id} not found`);
+    return computeStats(this.store, project);
+  }
+
+  /** Revive every failed task (the usual fix after one failure cascaded). */
+  @Post(":id/retry-failed")
+  async retryFailed(@Param("id") id: string, @Body() dto: RetryDto) {
+    if (!(await this.store.getProject(id))) throw new NotFoundException(`project ${id} not found`);
+    const { revived } = await this.orchestrator.retryFailed(id, { moreUsd: dto.moreUsd });
+    return { revived: revived.length, project: await this.store.getProject(id) };
+  }
+
+  /** Run the whole plan again: every task back to `planned`, history kept. */
+  @Post(":id/restart")
+  async restart(@Param("id") id: string, @Body() dto: RetryDto) {
+    if (!(await this.store.getProject(id))) throw new NotFoundException(`project ${id} not found`);
+    const { revived } = await this.orchestrator.restart(id, { moreUsd: dto.moreUsd });
+    return { revived: revived.length, project: await this.store.getProject(id) };
   }
 
   @Get(":id/tasks")

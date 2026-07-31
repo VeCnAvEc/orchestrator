@@ -65,6 +65,10 @@ export class Task {
   @Column({ type: "bigint", default: 0 })
   costMicroUsd!: string;
 
+  /** Extra allowance granted by a human reviving this task (added to the role cap). */
+  @Column({ type: "bigint", default: 0 })
+  budgetBoostMicroUsd!: string;
+
   @OneToMany(() => Run, (r) => r.task)
   runs!: Run[];
 

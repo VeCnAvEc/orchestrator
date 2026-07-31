@@ -5,6 +5,7 @@ import { AppConfig } from "../src/common/env";
 import { ProjectStatus, TaskStatus } from "../src/entities/enums";
 import { NullMemory } from "../src/memory";
 import { CredentialsService } from "../src/credentials/credentials.service";
+import { computeStats } from "../src/api/projects/stats";
 import { TaskView } from "../src/api/store/types";
 
 /**
@@ -232,5 +233,88 @@ describe("stop / resume", () => {
     await svc.resume(projectId);
     expect((await store.getProject(projectId))?.status).toBe(ProjectStatus.Done);
     await svc.onModuleDestroy();
+  });
+});
+
+describe("reviving failed work", () => {
+  it("revives a failed task, grants it a fresh allowance, and brings blocked dependents back", async () => {
+    const store = new StoreService();
+    const project = await store.createProject("revive", "spec", 25_000_000);
+    await store.patchProject(project.id, { status: ProjectStatus.Running });
+    // "Security review" is the scripted hard-fail; "release" only fails because of it.
+    const failing = await store.createTask(
+      store.emptyTask(project.id, { title: "Security review", status: TaskStatus.Planned }),
+    );
+    const dependent = await store.createTask(
+      store.emptyTask(project.id, { title: "release", status: TaskStatus.Planned, deps: [failing.id] }),
+    );
+
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory(), new CredentialsService(null));
+    await svc.onModuleInit();
+    await settled(store, project.id);
+
+    expect((await store.getTask(failing.id))?.status).toBe(TaskStatus.Failed);
+    expect((await store.getTask(dependent.id))?.feedback).toMatch(/Blocked/);
+    const spentBefore = (await store.getTask(failing.id))!.costMicroUsd;
+
+    // Revive: attempts start over, the old spend stays on the record, and the extra
+    // allowance is what lets the task run again at all.
+    await svc.retryTask(failing.id, { moreUsd: 5 });
+    const revived = await store.getTask(failing.id);
+    expect(revived?.attempts).toBe(0);
+    expect(revived?.budgetBoostMicroUsd).toBe(5_000_000);
+    expect(revived?.costMicroUsd).toBe(spentBefore); // history is not rewritten
+    expect(revived?.feedback).toMatch(/revived by an operator/);
+    // The dependent is back in the plan instead of staying failed-by-association.
+    expect([TaskStatus.Planned, TaskStatus.Queued, TaskStatus.Running]).toContain(
+      (await store.getTask(dependent.id))!.status,
+    );
+
+    await settled(store, project.id);
+    await svc.onModuleDestroy();
+    // It is the scripted hard-fail, so it fails again — but it really did run again.
+    expect((await store.getTask(failing.id))?.attempts).toBeGreaterThan(0);
+  }, 40_000);
+
+  it("restarts a whole project, keeping the run history", async () => {
+    const { store, svc } = await boot();
+    const { projectId } = await svc.intake("CRM", "spec", 25);
+    const first = await settled(store, projectId);
+    const runsBefore = (await Promise.all((await store.listTasks(projectId)).map((t) => store.listRuns(t.id)))).flat()
+      .length;
+
+    await svc.restart(projectId);
+    expect((await store.getProject(projectId))?.status).toBe(ProjectStatus.Running);
+    const after = await settled(store, projectId, 40_000);
+    await svc.onModuleDestroy();
+
+    const runsAfter = (await Promise.all((await store.listTasks(projectId)).map((t) => store.listRuns(t.id)))).flat()
+      .length;
+    expect(runsAfter).toBeGreaterThan(runsBefore); // it really ran again
+    expect(after.doneCount).toBe(first.doneCount); // deterministic simulation
+  }, 60_000);
+});
+
+describe("project stats", () => {
+  it("reports where the time and the money went, including what produced nothing", async () => {
+    const { store, svc } = await boot();
+    const { projectId } = await svc.intake("CRM", "spec", 25);
+    const project = await settled(store, projectId);
+    await svc.onModuleDestroy();
+
+    const stats = await computeStats(store, project);
+    expect(stats.tasks.total).toBe(7);
+    expect(stats.runs.total).toBeGreaterThan(7); // retries happened
+    expect(stats.tasks.retried).toBeGreaterThan(0);
+    expect(stats.gate.ran).toBeGreaterThan(0);
+    expect(stats.gate.passRate).toBeGreaterThan(0);
+    expect(stats.gate.passRate).toBeLessThanOrEqual(1);
+    // The scripted 429 and the gate failures cost money without merging anything.
+    expect(stats.cost.wastedMicroUsd).toBeGreaterThan(0);
+    expect(stats.cost.wastedMicroUsd).toBeLessThan(stats.cost.totalMicroUsd);
+    expect(Object.keys(stats.cost.byRole)).toContain("backend");
+    expect(Object.keys(stats.cost.byModel).length).toBeGreaterThan(0);
+    expect(stats.gate.failedStages).toHaveProperty("build"); // the security hard-fail
+    expect(stats.time.agentMs).toBeGreaterThan(0);
   });
 });

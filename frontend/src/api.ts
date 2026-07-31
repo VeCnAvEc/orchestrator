@@ -1,4 +1,4 @@
-import { Credential, CredentialKind, Project, Run, RunEvent, Task } from "./types";
+import { Credential, CredentialKind, Project, ProjectStats, Run, RunEvent, Task } from "./types";
 
 /** Typed API client. URLs are relative — Vite proxies /api to the NestJS backend. */
 
@@ -55,6 +55,23 @@ export const api = {
 
   async deleteCredential(id: string): Promise<void> {
     await send(`/api/credentials/${id}`, "DELETE");
+  },
+
+  getStats: (projectId: string) => get<ProjectStats>(`/api/projects/${projectId}/stats`),
+
+  /** Bring a failed task back with a fresh allowance; blocked dependents come too. */
+  async retryTask(taskId: string, moreUsd?: number): Promise<{ revived: number }> {
+    return send(`/api/tasks/${taskId}/retry`, "POST", moreUsd === undefined ? {} : { moreUsd });
+  },
+
+  /** Revive every failed task of a project. */
+  async retryFailed(projectId: string, moreUsd?: number): Promise<{ revived: number }> {
+    return send(`/api/projects/${projectId}/retry-failed`, "POST", moreUsd === undefined ? {} : { moreUsd });
+  },
+
+  /** Run the whole plan again (history kept). */
+  async restartProject(projectId: string, moreUsd?: number): Promise<{ revived: number }> {
+    return send(`/api/projects/${projectId}/restart`, "POST", moreUsd === undefined ? {} : { moreUsd });
   },
 
   /** Stop a project: no new dispatch, running agents are killed. */

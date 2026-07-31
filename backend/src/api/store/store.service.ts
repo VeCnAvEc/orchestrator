@@ -208,6 +208,7 @@ export class StoreService implements IStore {
       tokensIn: 0,
       tokensOut: 0,
       costMicroUsd: 0,
+      budgetBoostMicroUsd: 0,
       ...fields,
     };
   }
