@@ -28,10 +28,13 @@ function ProjectControls({
   taskCount: number;
 }) {
   const [busy, setBusy] = useState<string | null>(null);
-  const run = async (what: string, fn: () => Promise<unknown>) => {
+  const [note, setNote] = useState<string | null>(null);
+  const run = async (what: string, fn: () => Promise<{ revived: number }>) => {
     setBusy(what);
     try {
-      await fn();
+      const { revived } = await fn();
+      setNote(`revived ${revived} task${revived === 1 ? "" : "s"}`);
+      setTimeout(() => setNote(null), 4000);
     } finally {
       setBusy(null);
     }
@@ -39,6 +42,7 @@ function ProjectControls({
 
   return (
     <div className="flex items-center gap-2">
+      {note && <span className="text-xs text-emerald-300">{note}</span>}
       {failedCount > 0 && (
         <button
           disabled={busy !== null}
@@ -210,6 +214,7 @@ export default function TasksPage() {
 
 function TaskCard({ task, projectId }: { task: Task; projectId: string }) {
   const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
   return (
     <motion.div
       layout
@@ -229,6 +234,7 @@ function TaskCard({ task, projectId }: { task: Task; projectId: string }) {
         <div className="mb-2 flex items-center gap-2">
           <StatusBadge status={task.status} />
           {task.attempts > 0 && <span className="text-[11px] text-slate-500">attempt {task.attempts}</span>}
+          {note && <span className="text-[11px] text-emerald-300">{note}</span>}
           {task.status === "failed" && (
             <button
               disabled={busy}
@@ -238,7 +244,10 @@ function TaskCard({ task, projectId }: { task: Task; projectId: string }) {
                 e.stopPropagation();
                 setBusy(true);
                 try {
-                  await api.retryTask(task.id);
+                  const { revived } = await api.retryTask(task.id);
+                  // A revive also brings back what this task alone was blocking.
+                  if (revived > 1) setNote(`+${revived - 1} unblocked`);
+                  setTimeout(() => setNote(null), 4000);
                 } finally {
                   setBusy(false);
                 }

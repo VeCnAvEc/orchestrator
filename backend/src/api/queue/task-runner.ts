@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { ConnectionOptions, Job, Queue, Worker } from "bullmq";
 import { planRecovery, RecoveryPlan } from "../../engine/reconcile";
 import { DagTask } from "../../engine/types";
@@ -32,6 +33,13 @@ export class TaskRunner implements Dispatcher {
   private worker?: Worker<TaskJobData>;
   /** Monotonic per-task counter so a retry gets a fresh job id. */
   private readonly seq = new Map<string, number>();
+  /**
+   * Unique per process. Job ids must dedupe *within* a run of the daemon but must NOT
+   * collide with ids left in Redis by a previous one: BullMQ silently ignores an `add`
+   * whose job id already exists (including in the completed set), which would leave a
+   * recovered task sitting in `queued` with nothing ever picking it up.
+   */
+  private readonly bootId = randomUUID().slice(0, 8);
 
   constructor(
     private readonly connection: ConnectionOptions,
@@ -51,8 +59,8 @@ export class TaskRunner implements Dispatcher {
       {
         delay: delayMs,
         attempts: 1,
-        // Dedupe: a task already waiting for the same attempt is not queued twice.
-        jobId: `${taskId}#${attempt}`,
+        // Dedupe within this process; the boot id keeps it clear of older records.
+        jobId: `${taskId}#${attempt}#${this.bootId}`,
         removeOnComplete: 500,
         removeOnFail: 500,
       },

@@ -284,7 +284,7 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     if (!project) throw new Error(`project ${task.projectId} not found`);
 
     const revived = await this.revive(task, opts.moreUsd);
-    const cascade = await this.reviveBlockedDependents(task.projectId);
+    const cascade = revived.length ? await this.reviveBlockedDependents(task.projectId, revived) : [];
     const all = [...revived, ...cascade];
 
     if (project.status === ProjectStatus.Done || project.status === ProjectStatus.Failed) {
@@ -303,6 +303,7 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       revived.push(...(await this.revive(task, opts.moreUsd)));
     }
     if (revived.length) {
+      revived.push(...(await this.reviveBlockedDependents(projectId, revived)));
       await this.store.patchProject(projectId, { status: ProjectStatus.Running });
       await this.dispatchReady(projectId);
     }
@@ -349,9 +350,19 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     return [task.id];
   }
 
-  /** Bring back tasks that only failed because a prerequisite did. */
-  private async reviveBlockedDependents(projectId: string): Promise<string[]> {
+  /**
+   * Bring back the tasks that failed only because one of `roots` did — and only those.
+   *
+   * Two conditions, both necessary: the task must be **downstream of a revived root**
+   * (a task blocked by some other failure is none of this revive's business), and
+   * **nothing it depends on may still be failed** (otherwise it would be dispatched
+   * into the same wall). Reviving is transitive, so a chain comes back one layer at a
+   * time as its blockers clear.
+   */
+  private async reviveBlockedDependents(projectId: string, roots: string[]): Promise<string[]> {
     const revived: string[] = [];
+    const cleared = new Set(roots);
+
     for (;;) {
       const tasks = await this.store.listTasks(projectId);
       const byId = new Map(tasks.map((t) => [t.id, t]));
@@ -359,12 +370,14 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
         (t) =>
           t.status === TaskStatus.Failed &&
           (t.feedback ?? "").startsWith("Blocked:") &&
-          t.deps.some((d) => byId.get(d)?.status !== TaskStatus.Failed),
+          t.deps.some((d) => cleared.has(d)) &&
+          t.deps.every((d) => byId.get(d)?.status !== TaskStatus.Failed),
       );
       if (!wave.length) break;
       for (const t of wave) {
         this.inflight.delete(t.id);
         await this.store.patchTask(t.id, { status: TaskStatus.Planned, attempts: 0, feedback: null });
+        cleared.add(t.id);
         revived.push(t.id);
       }
     }

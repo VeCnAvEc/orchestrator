@@ -318,3 +318,52 @@ describe("project stats", () => {
     expect(stats.time.agentMs).toBeGreaterThan(0);
   });
 });
+
+describe("reviving is scoped to what the revived task actually blocked", () => {
+  /**
+   * Two independent failures, and a task that waits on both. Reviving one of them must
+   * bring back only its own subtree — and must NOT release the task that is still
+   * blocked by the other failure, or it would be dispatched straight into that wall.
+   */
+  it("does not revive work blocked by a different, still-failed task", async () => {
+    const store = new StoreService();
+    const project = await store.createProject("scoped", "spec", 25_000_000);
+    await store.patchProject(project.id, { status: ProjectStatus.Running });
+
+    // Both are the scripted hard-fail, so they fail on their own merits.
+    const failA = await store.createTask(store.emptyTask(project.id, { title: "Security review" }));
+    const failB = await store.createTask(store.emptyTask(project.id, { title: "Security review" }));
+    const afterA = await store.createTask(
+      store.emptyTask(project.id, { title: "after A", deps: [failA.id] }),
+    );
+    const afterBoth = await store.createTask(
+      store.emptyTask(project.id, { title: "after both", deps: [failA.id, failB.id] }),
+    );
+
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory(), new CredentialsService(null));
+    await svc.onModuleInit();
+    await settled(store, project.id);
+    for (const id of [failA.id, failB.id, afterA.id, afterBoth.id]) {
+      expect((await store.getTask(id))?.status).toBe(TaskStatus.Failed);
+    }
+
+    const { revived } = await svc.retryTask(failA.id);
+    await svc.stop(project.id); // freeze the board so the assertions see the revive itself
+
+    // A and the task it alone blocked came back...
+    expect(revived).toContain(failA.id);
+    expect(revived).toContain(afterA.id);
+    // ...B and the task waiting on B did not.
+    expect(revived).not.toContain(failB.id);
+    expect(revived).not.toContain(afterBoth.id);
+    expect((await store.getTask(failB.id))?.status).toBe(TaskStatus.Failed);
+    expect((await store.getTask(afterBoth.id))?.status).toBe(TaskStatus.Failed);
+
+    // Reviving B too finally releases the task that waited on both.
+    const second = await svc.retryTask(failB.id);
+    await svc.stop(project.id);
+    expect(second.revived).toContain(failB.id);
+    expect(second.revived).toContain(afterBoth.id);
+    await svc.onModuleDestroy();
+  }, 60_000);
+});
