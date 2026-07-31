@@ -3,6 +3,7 @@ import { OrchestratorService } from "../src/api/orchestrator/orchestrator.servic
 import { StoreService } from "../src/api/store/store.service";
 import { AppConfig } from "../src/common/env";
 import { ProjectStatus, TaskStatus } from "../src/entities/enums";
+import { NullMemory } from "../src/memory";
 import { TaskView } from "../src/api/store/types";
 
 /**
@@ -28,13 +29,17 @@ function testConfig(over: Partial<AppConfig> = {}): AppConfig {
     claudeBin: "claude",
     defaultModel: "sonnet",
     simDelayMs: 0, // no artificial "watchable" delay in tests
+    memory: "off",
+    qdrantUrl: "http://localhost:6333",
+    embeddingModel: "Xenova/all-MiniLM-L6-v2",
+    allowExternalRepos: true,
     ...over,
   };
 }
 
 async function boot(config = testConfig()) {
   const store = new StoreService();
-  const svc = new OrchestratorService(store, config);
+  const svc = new OrchestratorService(store, config, new NullMemory());
   await svc.onModuleInit();
   return { store, svc };
 }
@@ -145,7 +150,7 @@ describe("orchestrator (sim runner, in-memory store)", () => {
       store.emptyTask(project.id, { title: "already done", status: TaskStatus.Done }),
     );
 
-    const svc = new OrchestratorService(store, testConfig());
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory());
     await svc.onModuleInit(); // boots the dispatcher and runs recovery
     const settledProject = await settled(store, project.id);
     await svc.onModuleDestroy();
@@ -173,7 +178,7 @@ describe("orchestrator (sim runner, in-memory store)", () => {
       store.emptyTask(project.id, { title: "release", status: TaskStatus.Planned, deps: [failing.id] }),
     );
 
-    const svc = new OrchestratorService(store, testConfig());
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory());
     await svc.onModuleInit();
     await settled(store, project.id);
     await svc.onModuleDestroy();

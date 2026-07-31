@@ -34,6 +34,18 @@ export class Project {
   @Column({ type: "text", nullable: true })
   repoDir!: string | null;
 
+  /** Branch tasks branch off and merge back into (an adopted repo may not use `main`). */
+  @Column({ type: "text", nullable: true })
+  baseBranch!: string | null;
+
+  /** `greenfield` (build it) or `delta` (a change on an existing codebase). */
+  @Column({ type: "text", nullable: true })
+  planMode!: string | null;
+
+  /** Slug of the change proposal committed to the target repo (delta mode). */
+  @Column({ type: "text", nullable: true })
+  changeSlug!: string | null;
+
   /** Project-level budget cap, integer micro-USD. */
   @Column({ type: "bigint", default: 0 })
   budgetMicroUsd!: string;

@@ -7,11 +7,12 @@ import {
   mergeWorktree,
   Worktree,
 } from "../../driver/worktree";
+import { withRepoLock } from "../../driver/repo-lock";
 import { GateResult, GateStage, runGate } from "../../engine/gate";
 import { AgentPort, AgentRunInput, GatePort, WorktreePort } from "../../engine/ports";
 import { RunResult } from "../../driver/types";
 import { buildPlannerPrompt, parsePlan } from "../../engine/planner";
-import { Plan } from "../../engine/types";
+import { Plan, PlanMode } from "../../engine/types";
 import { AgentRole } from "../../entities/enums";
 import { roleProfile } from "../../common/manifest";
 import { resolveGateStages } from "./workspace";
@@ -103,20 +104,27 @@ export class RealGate implements GatePort {
   }
 }
 
-/** WorktreePort backed by real git worktrees against a target repo. */
+/**
+ * WorktreePort backed by real git worktrees against a target repo.
+ *
+ * Every operation that mutates the shared repo (branch bookkeeping on create, the
+ * checkout+merge, the teardown) runs under the repo's single-writer lock: with
+ * AGENT_CONCURRENCY > 1 two agents finishing together would otherwise race on
+ * `.git/index.lock` and fail a task that was actually green.
+ */
 export class RealWorktree implements WorktreePort {
   constructor(
     private readonly repoDir: string,
     private readonly base = "main",
   ) {}
   create(taskId: string): Promise<Worktree> {
-    return createWorktree(this.repoDir, taskId, this.base);
+    return withRepoLock(this.repoDir, () => createWorktree(this.repoDir, taskId, this.base));
   }
   merge(wt: Worktree): Promise<void> {
-    return mergeWorktree(this.repoDir, wt);
+    return withRepoLock(this.repoDir, () => mergeWorktree(this.repoDir, wt));
   }
   destroy(wt: Worktree): Promise<void> {
-    return destroyWorktree(this.repoDir, wt);
+    return withRepoLock(this.repoDir, () => destroyWorktree(this.repoDir, wt));
   }
 }
 
@@ -136,6 +144,12 @@ export interface PlanRunResult {
 export async function planWithAgent(args: {
   spec: string;
   repoDir: string;
+  /** greenfield (default) or delta — a change on top of an existing codebase. */
+  mode?: PlanMode;
+  /** The project's constitution, if the target repo has one. */
+  constitution?: string;
+  /** What the existing repo looks like (delta planning). */
+  repoSummary?: string;
   maxMinutes?: number;
   bin?: string;
   argvPrefix?: string[];
@@ -154,7 +168,14 @@ export async function planWithAgent(args: {
 
   // The role prompt + skills already ride in the system prompt; the user prompt
   // carries the spec and the output contract the parser enforces.
-  const prompt = buildPlannerPrompt({ spec: args.spec, rolePrompt: "", skills: [] });
+  const prompt = buildPlannerPrompt({
+    spec: args.spec,
+    rolePrompt: "",
+    skills: [],
+    mode: args.mode,
+    constitution: args.constitution,
+    repoSummary: args.repoSummary,
+  });
   const res = await agent.run({
     cwd: args.repoDir,
     prompt,

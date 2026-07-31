@@ -90,6 +90,9 @@ export class TypeOrmStore implements IStore {
       costMicroUsd: tasks.reduce((s, t) => s + n(t.costMicroUsd), 0),
       budgetMicroUsd: n(p.budgetMicroUsd),
       repoDir: p.repoDir ?? null,
+      baseBranch: p.baseBranch ?? null,
+      planMode: (p.planMode as ProjectView["planMode"]) ?? null,
+      changeSlug: p.changeSlug ?? null,
       createdAt: iso(p.createdAt),
       updatedAt: iso(p.updatedAt),
     };
@@ -143,6 +146,9 @@ export class TypeOrmStore implements IStore {
       ...(patch.status !== undefined ? { status: patch.status } : {}),
       ...(patch.progress !== undefined ? { progress: patch.progress } : {}),
       ...(patch.repoDir !== undefined ? { repoDir: patch.repoDir } : {}),
+      ...(patch.baseBranch !== undefined ? { baseBranch: patch.baseBranch } : {}),
+      ...(patch.planMode !== undefined ? { planMode: patch.planMode } : {}),
+      ...(patch.changeSlug !== undefined ? { changeSlug: patch.changeSlug } : {}),
       ...(patch.budgetMicroUsd !== undefined ? { budgetMicroUsd: big(patch.budgetMicroUsd) } : {}),
     };
     if (Object.keys(entityPatch).length) await this.projects.update(id, entityPatch);

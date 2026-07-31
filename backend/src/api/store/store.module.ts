@@ -3,6 +3,7 @@ import { DataSource } from "typeorm";
 import { Event, Project, Run, Task } from "../../entities";
 import { InitialSchema1730000000000 } from "../../migrations/1730000000000-InitialSchema";
 import { AppConfig, loadConfig } from "../../common/env";
+import { createMemory } from "../../memory";
 import { STORE } from "./store.interface";
 import { StoreService } from "./store.service";
 import { TypeOrmStore } from "./typeorm-store";
@@ -15,6 +16,7 @@ import { TypeOrmStore } from "./typeorm-store";
  */
 export const DATA_SOURCE = Symbol("DataSource");
 export const CONFIG = Symbol("AppConfig");
+export const MEMORY = Symbol("MemoryPort");
 
 @Global()
 @Module({
@@ -48,8 +50,13 @@ export const CONFIG = Symbol("AppConfig");
         return new StoreService();
       },
     },
+    {
+      provide: MEMORY,
+      inject: [CONFIG, DATA_SOURCE],
+      useFactory: (config: AppConfig, ds: DataSource | null) => createMemory(config, ds),
+    },
   ],
-  exports: [STORE, DATA_SOURCE, CONFIG],
+  exports: [STORE, MEMORY, DATA_SOURCE, CONFIG],
 })
 export class StoreModule implements OnApplicationShutdown {
   constructor(@Inject(DATA_SOURCE) private readonly ds: DataSource | null) {}

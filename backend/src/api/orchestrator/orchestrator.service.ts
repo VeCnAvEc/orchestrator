@@ -1,24 +1,39 @@
 import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { ProjectStatus, RunStatus, TaskStatus } from "../../entities/enums";
 import { toMicroUsd } from "../../driver/stream-parser";
 import { RunUsage, StreamEvent } from "../../driver/types";
-import { pruneTaskWorktree } from "../../driver/worktree";
+import { git, pruneTaskWorktree, Worktree } from "../../driver/worktree";
+import { withRepoLock } from "../../driver/repo-lock";
 import { executeTask } from "../../engine/supervisor";
 import { blockedTasks, readyTasks } from "../../engine/dag";
 import { planRecovery } from "../../engine/reconcile";
 import { decide } from "../../engine/policy";
 import { AgentPort, GatePort, WorktreePort } from "../../engine/ports";
-import { Budgets, DagTask, PlannedTask } from "../../engine/types";
-import { AppConfig } from "../../common/env";
+import { Budgets, DagTask, Plan, PlanMode } from "../../engine/types";
+import { AppConfig, repoRoot } from "../../common/env";
 import { roleProfile } from "../../common/manifest";
+import { attemptMemory, MemoryPort, renderMemory } from "../../memory";
 import { IStore, STORE } from "../store/store.interface";
-import { CONFIG } from "../store/store.module";
+import { CONFIG, MEMORY } from "../store/store.module";
 import { ProjectView, TaskView } from "../store/types";
 import { AttemptResult, Dispatcher, InlineDispatcher } from "../queue/dispatcher";
 import { parseRedisUrl, TaskRunner } from "../queue/task-runner";
 import { Behavior, SimAgent, SimGate, buildDemoPlan, simWorktree } from "./sim";
 import { ClaudeAgent, RealGate, RealWorktree, planWithAgent } from "./claude-runner";
-import { ensureProjectRepo } from "./workspace";
+import {
+  AdoptedRepo,
+  adoptRepo,
+  archiveChange,
+  changePath,
+  changeSlug,
+  commitChangeProposal,
+  ensureProjectRepo,
+  readConstitution,
+  RepoAdoptionError,
+  summarizeRepo,
+} from "./workspace";
 
 /**
  * The orchestrator: intake → plan → schedule → one attempt at a time → merge or retry
@@ -46,6 +61,7 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
   constructor(
     @Inject(STORE) private readonly store: IStore,
     @Inject(CONFIG) private readonly config: AppConfig,
+    @Inject(MEMORY) private readonly memory: MemoryPort,
   ) {}
 
   async onModuleInit(): Promise<void> {
@@ -56,13 +72,15 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
         : new InlineDispatcher(exec, this.config.agentConcurrency);
     await this.dispatcher.start();
     this.log.log(
-      `orchestrator ready — store=${this.config.store} queue=${this.config.queue} runner=${this.config.runner} concurrency=${this.config.agentConcurrency}`,
+      `orchestrator ready — store=${this.config.store} queue=${this.config.queue} runner=${this.config.runner} ` +
+        `memory=${this.memory.kind} concurrency=${this.config.agentConcurrency}`,
     );
     await this.recover();
   }
 
   async onModuleDestroy(): Promise<void> {
     await this.dispatcher?.close();
+    await this.memory?.close();
   }
 
   /** Exposed for scripted/e2e runs: wait until the in-process queue is idle. */
@@ -73,11 +91,21 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
   // ── intake + planning ─────────────────────────────────────
 
   /** Intake a spec: create the project, plan it into tasks, and start the run loop. */
-  async intake(name: string, spec: string, budgetUsd?: number): Promise<{ projectId: string }> {
+  async intake(
+    name: string,
+    spec: string,
+    budgetUsd?: number,
+    options: { repoDir?: string } = {},
+  ): Promise<{ projectId: string }> {
     const budget = budgetUsd ?? this.config.maxUsdPerProject;
     const project = await this.store.createProject(name, spec, toMicroUsd(budget));
+
+    // Brownfield: validate the repo synchronously so a bad path is a 400, not a
+    // project that quietly fails to plan.
+    if (options.repoDir) await this.adoptExisting(project, options.repoDir);
+
     // Planning can call a real agent, so the HTTP response must not wait on it.
-    void this.planAndStart(project).catch(async (e) => {
+    void this.planAndStart(project.id).catch(async (e) => {
       this.log.error(`planning failed for ${project.id}: ${(e as Error).message}`);
       await this.store
         .patchProject(project.id, { status: ProjectStatus.Failed })
@@ -86,10 +114,13 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     return { projectId: project.id };
   }
 
-  private async planAndStart(project: ProjectView): Promise<void> {
+  private async planAndStart(projectId: string): Promise<void> {
+    // Reload: intake may have just adopted a repo onto the project.
+    const project = await this.store.getProject(projectId);
+    if (!project) return;
     const plan = await this.buildPlan(project);
     const idByKey = new Map<string, string>();
-    for (const pt of plan) {
+    for (const pt of plan.tasks) {
       const task = await this.store.createTask(
         this.store.emptyTask(project.id, {
           title: pt.title,
@@ -103,7 +134,7 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       idByKey.set(pt.key, task.id);
     }
     // Resolve dep keys → task ids now that all ids exist.
-    for (const pt of plan) {
+    for (const pt of plan.tasks) {
       const id = idByKey.get(pt.key)!;
       const deps = pt.deps.map((k) => idByKey.get(k)).filter((v): v is string => Boolean(v));
       if (deps.length) await this.store.patchTask(id, { deps });
@@ -114,29 +145,68 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
   }
 
   /** sim → the canonical demo plan; claude → the planner agent over the real spec. */
-  private async buildPlan(project: ProjectView): Promise<PlannedTask[]> {
-    if (this.config.runner !== "claude") return buildDemoPlan();
+  private async buildPlan(project: ProjectView): Promise<Plan> {
+    if (this.config.runner !== "claude") return { tasks: buildDemoPlan() };
 
-    const repoDir = await this.ensureRepo(project);
-    this.log.log(`planning ${project.id} with the planner agent (repo: ${repoDir})`);
-    const res = await planWithAgent({ spec: project.spec, repoDir });
+    const target = await this.ensureRepo(project);
+    const mode: PlanMode = target.brownfield ? "delta" : "greenfield";
+    const constitution = await readConstitution(target.repoDir);
+    const repoSummary = mode === "delta" ? await summarizeRepo(target.repoDir) : undefined;
+    await this.store.patchProject(project.id, { planMode: mode });
+
+    this.log.log(`planning ${project.id} (${mode}) with the planner agent — repo ${target.repoDir}`);
+    const res = await planWithAgent({ spec: project.spec, repoDir: target.repoDir, mode, constitution, repoSummary });
     this.log.log(
       `planner produced ${res.plan.tasks.length} tasks ($${res.costUsd.toFixed(4)}, ${res.tokensIn}/${res.tokensOut} tokens)`,
     );
-    return res.plan.tasks;
+
+    // Delta mode: the change proposal is the spec of record and lands in the repo
+    // BEFORE any code — spec first, then the code that implements it.
+    if (mode === "delta" && res.plan.proposal) {
+      const slug = changeSlug(project.name, project.id);
+      await withRepoLock(target.repoDir, () =>
+        commitChangeProposal(target.repoDir, slug, res.plan.proposal!),
+      );
+      await this.store.patchProject(project.id, { changeSlug: slug });
+      this.log.log(`committed change proposal ${changePath(slug)}`);
+    }
+    return res.plan;
   }
 
-  /** The target repo for real runs (created on first use, remembered on the project). */
-  private async ensureRepo(project: ProjectView): Promise<string> {
-    if (project.repoDir) return project.repoDir;
+  /**
+   * The target repo for real runs. Either an existing repository the caller handed us
+   * (brownfield — validated, never edited outside worktrees) or a fresh one bootstrapped
+   * in the workspace.
+   */
+  private async ensureRepo(project: ProjectView): Promise<AdoptedRepo> {
+    if (project.repoDir) {
+      const known = await adoptRepo(project.repoDir, repoRoot).catch(
+        () => ({ repoDir: project.repoDir!, base: project.baseBranch ?? "main", brownfield: true }) as AdoptedRepo,
+      );
+      return { ...known, base: project.baseBranch ?? known.base };
+    }
     const repoDir = await ensureProjectRepo(
       this.config.workspaceDir,
       project.id,
       project.name,
       project.spec,
     );
-    await this.store.patchProject(project.id, { repoDir });
-    return repoDir;
+    await this.store.patchProject(project.id, { repoDir, baseBranch: "main" });
+    return { repoDir, base: "main", brownfield: false };
+  }
+
+  /** Adopt an existing repository as the project's target (brownfield intake). */
+  private async adoptExisting(project: ProjectView, repoDir: string): Promise<void> {
+    if (!this.config.allowExternalRepos) {
+      throw new RepoAdoptionError("adopting external repositories is disabled (ALLOW_EXTERNAL_REPOS=false)");
+    }
+    const adopted = await adoptRepo(repoDir, repoRoot);
+    await this.store.patchProject(project.id, {
+      repoDir: adopted.repoDir,
+      baseBranch: adopted.base,
+      planMode: adopted.brownfield ? "delta" : "greenfield",
+    });
+    this.log.log(`adopted repo ${adopted.repoDir} (base ${adopted.base}, ${adopted.brownfield ? "brownfield" : "empty"})`);
   }
 
   // ── scheduling ────────────────────────────────────────────
@@ -256,8 +326,10 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     });
 
     let res: Awaited<ReturnType<typeof executeTask>>;
+    let worktree: RecordingWorktree | null = null;
     try {
       const ports = await this.portsFor(project, task, run.id, attempt);
+      worktree = ports.worktree instanceof RecordingWorktree ? ports.worktree : null;
       if (this.config.runner !== "claude") {
         await this.store.appendEvent(run.id, "assistant", { text: `Working on: ${task.title}` });
         // Simulated runs are instant; a small delay makes the board watchable.
@@ -265,7 +337,7 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       }
       res = await executeTask({
         task: { id: taskId, role: task.role, priorAttempts: task.attempts },
-        prompt: this.buildPrompt(task, project),
+        prompt: await this.buildPrompt(task, project, run.id),
         model: profile.model,
         budgets,
         taskSpentUsd: task.costMicroUsd / 1e6,
@@ -315,6 +387,9 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       costMicroUsd: task.costMicroUsd + costMicro,
     };
     const spend = await this.store.addSpend(project.id, costMicro);
+
+    // Learn from what actually happened (evidence, not the agent's self-report).
+    await this.rememberAttempt(project, task, run.id, attempt, res, worktree);
 
     if (res.decision.action === "merge") {
       await this.finishTask(task, TaskStatus.Done, attempt, { feedback: null, ...totals });
@@ -415,10 +490,22 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     const settled = tasks.every((t) => t.status === TaskStatus.Done || t.status === TaskStatus.Failed);
     if (!settled || tasks.length === 0) return;
     const done = tasks.filter((t) => t.status === TaskStatus.Done).length;
-    await this.store.patchProject(projectId, {
+    const project = await this.store.patchProject(projectId, {
       status: done === 0 ? ProjectStatus.Failed : ProjectStatus.Done,
     });
     this.log.log(`project ${projectId} settled: ${done}/${tasks.length} tasks done`);
+
+    // A finished change is archived in the repo with its outcome — the proposal and
+    // what actually landed stay together in the history.
+    if (project.repoDir && project.changeSlug) {
+      const outcome = `${done}/${tasks.length} tasks merged. ${tasks
+        .filter((t) => t.status === TaskStatus.Failed)
+        .map((t) => `FAILED: ${t.title}`)
+        .join("; ") || "No failures."}`;
+      await withRepoLock(project.repoDir, () => archiveChange(project.repoDir!, project.changeSlug!, outcome)).catch(
+        (e) => this.log.warn(`archiving change failed: ${(e as Error).message}`),
+      );
+    }
   }
 
   // ── ports (sim vs real) ───────────────────────────────────
@@ -430,20 +517,25 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     attempt: number,
   ): Promise<{ agent: AgentPort; gate: GatePort; worktree: WorktreePort }> {
     if (this.config.runner === "claude") {
-      const repoDir = await this.ensureRepo(project);
+      const target = await this.ensureRepo(project);
       const profile = roleProfile(task.role, {
         budgets: this.config.budgets,
         defaultModel: this.config.defaultModel,
       });
+      const constitution = await readConstitution(target.repoDir);
       return {
         agent: new ClaudeAgent({
           model: profile.model,
-          systemPrompt: profile.systemPrompt,
+          // The constitution binds every role: it rides in the system prompt, not in
+          // the task text an agent might skim past.
+          systemPrompt: constitution
+            ? `${profile.systemPrompt}\n\n---\n\n## Project constitution (binding)\n\n${constitution}`
+            : profile.systemPrompt,
           tools: profile.tools,
           onEvent: (e) => void this.recordStreamEvent(runId, e),
         }),
-        gate: new RealGate("main"),
-        worktree: new RealWorktree(repoDir, "main"),
+        gate: new RealGate(target.base),
+        worktree: new RecordingWorktree(new RealWorktree(target.repoDir, target.base), target.repoDir),
       };
     }
     const { behavior, key } = simProfile(task);
@@ -463,7 +555,45 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     }
   }
 
-  private buildPrompt(task: TaskView, project: ProjectView): string {
+  /**
+   * Write what this attempt proved into memory, and record in the transcript that we
+   * did. Memory must never be able to fail a task, so everything here is best-effort.
+   */
+  private async rememberAttempt(
+    project: ProjectView,
+    task: TaskView,
+    runId: string,
+    attempt: number,
+    res: Awaited<ReturnType<typeof executeTask>>,
+    worktree: RecordingWorktree | null,
+  ): Promise<void> {
+    if (this.memory.kind === "off") return;
+    try {
+      const { facts, episode } = attemptMemory({
+        task: { id: task.id, title: task.title, role: task.role },
+        attempt,
+        merged: res.merged,
+        outcome: res.telemetry.outcome,
+        decision: { action: res.decision.action, reason: res.decision.reason },
+        gate: res.gate,
+        changedFiles: worktree?.changedFiles ?? [],
+        repoScripts: project.repoDir && res.merged ? await repoScripts(project.repoDir) : [],
+        costUsd: res.telemetry.costUsd,
+        numTurns: res.telemetry.numTurns,
+        feedback: res.feedback,
+      });
+      await this.memory.remember({ projectId: project.id, taskId: task.id, runId, facts, episode });
+      await this.store.appendEvent(runId, "memory", {
+        wrote: facts.length,
+        episode: episode.title,
+        kind: this.memory.kind,
+      });
+    } catch (e) {
+      this.log.warn(`memory write failed: ${(e as Error).message}`);
+    }
+  }
+
+  private async buildPrompt(task: TaskView, project: ProjectView, runId?: string): Promise<string> {
     const fb = task.feedback ? `\n\n## Prior attempt feedback (fix this)\n\n${task.feedback}` : "";
     const contract =
       this.config.runner === "claude"
@@ -476,8 +606,20 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
             "The orchestrator then runs the gate (commit check → typecheck → lint → test → build,",
             "whichever the repo defines) and merges the branch only if every stage is green.",
             "Do not push, do not touch another task's files, and do not weaken tests or types to pass.",
-          ].join("\n")
+            project.planMode === "delta"
+              ? "This is a CHANGE to an existing codebase: the current code is the baseline. " +
+                `Read ${project.changeSlug ? changePath(project.changeSlug) : "spec/changes/*/proposal.md"} for the agreed scope, ` +
+                "follow the conventions already in the repo, and change nothing the proposal did not ask for."
+              : "",
+          ]
+            .filter(Boolean)
+            .join("\n")
         : "";
+
+    // Memory is recalled per attempt, not per task: after a failure the query includes
+    // the feedback, so the next attempt gets the episodes about that failure.
+    const recalled = await this.recallFor(task, project, runId);
+
     return [
       `# Project: ${project.name}`,
       "",
@@ -489,8 +631,68 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       "",
       task.acceptance || "(none given — use your judgment and state what you verified)",
       contract,
+      recalled,
       fb,
-    ].join("\n");
+    ]
+      .filter((part) => part !== "")
+      .join("\n");
+  }
+
+  /** Hybrid recall for this task, rendered as a bounded prompt block. */
+  private async recallFor(task: TaskView, project: ProjectView, runId?: string): Promise<string> {
+    if (this.memory.kind === "off") return "";
+    try {
+      const query = [task.title, task.description, task.acceptance, task.feedback ?? ""].join(" ");
+      const recall = await this.memory.recall(project.id, query);
+      const block = renderMemory(recall);
+      if (block && runId) {
+        await this.store.appendEvent(runId, "memory", {
+          recalled: recall.facts.length,
+          episodes: recall.episodes.length,
+          via: [...new Set([...recall.facts.map((f) => f.via), ...recall.episodes.map((e) => e.via)])],
+        });
+      }
+      return block ? `\n${block}` : "";
+    } catch (e) {
+      this.log.warn(`memory recall failed: ${(e as Error).message}`);
+      return "";
+    }
+  }
+}
+
+/**
+ * Wraps the real worktree port to capture WHICH files a task changed, at the only
+ * moment they can be known cheaply: just before the branch is merged. Those paths are
+ * evidence — they become memory facts ("src/x.js was implemented by task Y").
+ */
+class RecordingWorktree implements WorktreePort {
+  changedFiles: string[] = [];
+  constructor(
+    private readonly inner: WorktreePort,
+    private readonly repoDir: string,
+  ) {}
+  create(taskId: string): Promise<Worktree> {
+    return this.inner.create(taskId);
+  }
+  async merge(wt: Worktree): Promise<void> {
+    const diff = await git(["diff", "--name-only", `${wt.base}...${wt.branch}`], this.repoDir).catch(() => null);
+    this.changedFiles = (diff?.stdout ?? "").trim().split(/\r?\n/).filter(Boolean).slice(0, 50);
+    await this.inner.merge(wt);
+  }
+  destroy(wt: Worktree): Promise<void> {
+    return this.inner.destroy(wt);
+  }
+}
+
+/** npm scripts the target repo defines — the gate stages every later task will face. */
+async function repoScripts(repoDir: string): Promise<string[]> {
+  try {
+    const pkg = JSON.parse(await readFile(join(repoDir, "package.json"), "utf8")) as {
+      scripts?: Record<string, string>;
+    };
+    return Object.keys(pkg.scripts ?? {});
+  } catch {
+    return [];
   }
 }
 

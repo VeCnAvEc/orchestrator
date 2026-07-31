@@ -136,6 +136,33 @@ switch (scenario) {
     finish(0);
     break;
 
+  // Delta planner output: a change proposal plus the tasks that implement it.
+  case "plan_delta":
+    out({
+      ...resultBase,
+      subtype: "success",
+      is_error: false,
+      result:
+        "```json\n" +
+        JSON.stringify({
+          proposal:
+            "# Add a --verbose flag\n\n## Changes\n- `src/cli.js`: parse `--verbose`.\n\n## Untouched\n- The parser and its tests.\n\n## Rollback\nRevert the merge commit.",
+          tasks: [
+            {
+              key: "flag",
+              title: "Parse --verbose in the CLI",
+              description: "Extend the existing arg parsing; do not restructure it.",
+              acceptance: "existing tests still pass; --verbose prints extra output",
+              role: "backend",
+              deps: [],
+            },
+          ],
+        }) +
+        "\n```",
+    });
+    finish(0);
+    break;
+
   default:
     finish(0);
 }

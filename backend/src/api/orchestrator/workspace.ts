@@ -1,6 +1,6 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { git } from "../../driver/worktree";
 import { CheckStage, GateStage } from "../../engine/gate";
 
@@ -16,6 +16,44 @@ import { CheckStage, GateStage } from "../../engine/gate";
 
 const GIT_NAME = "BOS Orchestrator";
 const GIT_EMAIL = "orchestrator@bos.local";
+
+/** Spec-driven artifacts live in the target repo, next to the code they govern. */
+export const SPEC_DIR = "spec";
+export const CONSTITUTION_PATH = `${SPEC_DIR}/constitution.md`;
+export const CHANGES_DIR = `${SPEC_DIR}/changes`;
+
+const MAX_CONSTITUTION_CHARS = 8_000;
+
+/**
+ * The constitution: standards and constraints that bind every task of the project
+ * (the "governance layer"). It is a real file in the target repo — agents can read it,
+ * humans can edit it, and every agent gets it in its prompt. A generated default is
+ * written for a fresh repo; an adopted repo keeps whatever it already has.
+ */
+function defaultConstitution(name: string): string {
+  return `# Constitution — ${name}
+
+Binding standards for every task in this project. Agents receive this file with every
+prompt; the gate enforces what can be checked mechanically. Edit it to steer the build.
+
+## Non-negotiable
+- Do the whole task, including tests. A draft someone else finishes is not done.
+- Never weaken a test, type or lint rule to make the gate green.
+- Touch only what the task needs. No drive-by refactors, no reformatting the repo.
+- Commit your work on the task branch; the orchestrator merges commits, not worktrees.
+
+## Conventions
+- Match the style, layering and tooling already in the repo. Introduce a new dependency
+  or a new pattern only when the task cannot be done without it, and say why in the commit.
+- Every behavior change carries a test that would fail without it.
+- Keep modules small and named for what they do; no \`utils.js\` dumping grounds.
+
+## Quality gate
+\`committed → typecheck → lint → test → build\` — whichever of these the repo defines.
+Add a gate stage (an npm script) as soon as the stack supports one; from then on every
+later task is held to it.
+`;
+}
 
 async function gitOrThrow(args: string[], cwd: string): Promise<string> {
   const r = await git(args, cwd);
@@ -44,9 +82,167 @@ export async function ensureProjectRepo(
     "utf8",
   );
   await writeFile(join(repoDir, ".gitignore"), "node_modules/\ndist/\nbuild/\n.env\n*.log\n", "utf8");
+  await mkdir(join(repoDir, SPEC_DIR), { recursive: true });
+  await writeFile(join(repoDir, CONSTITUTION_PATH), defaultConstitution(name), "utf8");
   await gitOrThrow(["add", "-A"], repoDir);
   await gitOrThrow(["commit", "-m", "chore: bootstrap project repo from the spec"], repoDir);
   return repoDir;
+}
+
+/** The project's constitution, bounded for prompt injection (empty when absent). */
+export async function readConstitution(repoDir: string): Promise<string> {
+  try {
+    const text = await readFile(join(repoDir, CONSTITUTION_PATH), "utf8");
+    return text.trim().slice(0, MAX_CONSTITUTION_CHARS);
+  } catch {
+    return "";
+  }
+}
+
+export class RepoAdoptionError extends Error {}
+
+export interface AdoptedRepo {
+  repoDir: string;
+  /** The branch tasks branch off and merge back into. */
+  base: string;
+  /** True when the repo already has code (→ delta planning, not greenfield). */
+  brownfield: boolean;
+}
+
+/**
+ * Adopt an EXISTING repository as a project's target (brownfield). The orchestrator
+ * never edits it directly — tasks still run in worktrees and only a green gate merges —
+ * but it is someone's real code, so the preconditions are checked up front:
+ * it must be a git repo, on a branch, with a clean tree and at least one commit.
+ */
+export async function adoptRepo(repoDir: string, orchestratorRoot?: string): Promise<AdoptedRepo> {
+  const dir = resolve(repoDir);
+  if (!existsSync(dir)) throw new RepoAdoptionError(`${dir} does not exist`);
+
+  const top = await git(["rev-parse", "--show-toplevel"], dir);
+  if (top.code !== 0) throw new RepoAdoptionError(`${dir} is not a git repository`);
+  const root = top.stdout.trim();
+
+  // Self-modification guard. It compares repository ROOTS, not paths: `workspace/<id>`
+  // lives under the orchestrator's directory but is its own repo, and that is exactly
+  // where target repos belong — only the orchestrator's own repo is off limits.
+  if (orchestratorRoot && resolve(root) === resolve(orchestratorRoot)) {
+    throw new RepoAdoptionError(
+      "refusing to point agents at the orchestrator's own repository (self-modification)",
+    );
+  }
+
+  const head = await git(["symbolic-ref", "--quiet", "--short", "HEAD"], root);
+  if (head.code !== 0 || !head.stdout.trim()) {
+    throw new RepoAdoptionError("repository is in a detached HEAD state — check out a branch first");
+  }
+  const base = head.stdout.trim();
+
+  const hasCommit = await git(["rev-parse", "--verify", "HEAD"], root);
+  if (hasCommit.code !== 0) throw new RepoAdoptionError("repository has no commits yet");
+
+  const status = await git(["status", "--porcelain"], root);
+  if (status.stdout.trim()) {
+    throw new RepoAdoptionError(
+      "working tree is not clean — commit or stash your changes before handing the repo to agents",
+    );
+  }
+
+  // Agents commit inside worktrees; without an identity git refuses to commit.
+  const email = await git(["config", "user.email"], root);
+  if (!email.stdout.trim()) {
+    await git(["config", "user.name", GIT_NAME], root);
+    await git(["config", "user.email", GIT_EMAIL], root);
+  }
+
+  const files = await git(["ls-files"], root);
+  const brownfield = files.stdout.trim().split(/\r?\n/).filter(Boolean).length > 0;
+  return { repoDir: root, base, brownfield };
+}
+
+/**
+ * A compact picture of an existing repo for the planner: the tracked tree (bounded)
+ * plus the npm scripts, which are also exactly what the gate will run.
+ */
+export async function summarizeRepo(repoDir: string, maxFiles = 200): Promise<string> {
+  const files = await git(["ls-files"], repoDir);
+  const list = files.stdout.trim().split(/\r?\n/).filter(Boolean);
+  const shown = list.slice(0, maxFiles);
+  const lines = [
+    `Tracked files (${list.length}${list.length > shown.length ? `, showing ${shown.length}` : ""}):`,
+    ...shown.map((f) => `  ${f}`),
+  ];
+  try {
+    const pkg = JSON.parse(await readFile(join(repoDir, "package.json"), "utf8")) as {
+      scripts?: Record<string, string>;
+      dependencies?: Record<string, string>;
+    };
+    if (pkg.scripts) lines.push("", `npm scripts: ${Object.keys(pkg.scripts).join(", ")}`);
+    if (pkg.dependencies) lines.push(`dependencies: ${Object.keys(pkg.dependencies).join(", ")}`);
+  } catch {
+    /* not a node project — the file list is enough */
+  }
+  const log = await git(["log", "-5", "--oneline"], repoDir);
+  if (log.stdout.trim()) lines.push("", "Recent commits:", ...log.stdout.trim().split(/\r?\n/).map((l) => `  ${l}`));
+  return lines.join("\n");
+}
+
+/** `spec/changes/<slug>/proposal.md` — the spec of record for one change. */
+export function changePath(slug: string): string {
+  return `${CHANGES_DIR}/${slug}/proposal.md`;
+}
+
+/**
+ * Commit the change proposal to the base branch BEFORE any task runs: the spec lands
+ * first, the code follows (and every task prompt can point at it).
+ */
+export async function commitChangeProposal(
+  repoDir: string,
+  slug: string,
+  proposal: string,
+): Promise<string> {
+  const rel = changePath(slug);
+  await mkdir(join(repoDir, CHANGES_DIR, slug), { recursive: true });
+  await writeFile(join(repoDir, rel), `${proposal.trim()}\n`, "utf8");
+  await gitOrThrow(["add", "--", rel], repoDir);
+  const status = await git(["status", "--porcelain", "--", rel], repoDir);
+  if (status.stdout.trim()) {
+    await gitOrThrow(["commit", "-m", `spec: propose change ${slug}`, "--", rel], repoDir);
+  }
+  return rel;
+}
+
+/**
+ * Archive a finished change (OpenSpec-style): the proposal moves under
+ * `spec/changes/archive/` with the outcome appended, so the repo keeps the history of
+ * what was proposed and what actually landed.
+ */
+export async function archiveChange(repoDir: string, slug: string, outcome: string): Promise<void> {
+  const from = join(repoDir, CHANGES_DIR, slug);
+  if (!existsSync(from)) return;
+  const to = join(repoDir, CHANGES_DIR, "archive", slug);
+  await mkdir(join(repoDir, CHANGES_DIR, "archive"), { recursive: true });
+  await rename(from, to).catch(() => undefined);
+  const proposal = join(to, "proposal.md");
+  if (existsSync(proposal)) {
+    const text = await readFile(proposal, "utf8");
+    await writeFile(proposal, `${text.trimEnd()}\n\n---\n\n## Outcome\n\n${outcome}\n`, "utf8");
+  }
+  await git(["add", "-A", "--", CHANGES_DIR], repoDir);
+  const status = await git(["status", "--porcelain", "--", CHANGES_DIR], repoDir);
+  if (status.stdout.trim()) {
+    await git(["commit", "-m", `spec: archive change ${slug}`, "--", CHANGES_DIR], repoDir);
+  }
+}
+
+/** URL/path-safe slug for a change directory. */
+export function changeSlug(name: string, projectId: string): string {
+  const base = name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  return `${base || "change"}-${projectId.slice(0, 8)}`;
 }
 
 /**

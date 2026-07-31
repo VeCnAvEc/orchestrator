@@ -16,4 +16,14 @@ export class CreateProjectDto {
   @Min(0)
   @Max(1000)
   budgetUsd?: number;
+
+  /**
+   * Brownfield: absolute path of an EXISTING git repository to build this change into.
+   * It must be a clean repo on a branch; work still happens in worktrees and only a
+   * green gate merges. Omit for a fresh repo bootstrapped in `workspace/`.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(4_000)
+  repoDir?: string;
 }

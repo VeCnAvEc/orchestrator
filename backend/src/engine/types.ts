@@ -13,7 +13,21 @@ export interface PlannedTask {
 
 export interface Plan {
   tasks: PlannedTask[];
+  /**
+   * Delta mode only: the change proposal in markdown — what changes, what stays
+   * baseline, risks, rollback. It is committed to the target repo as the spec of
+   * record for this change (see `spec/changes/<slug>/proposal.md`).
+   */
+  proposal?: string;
 }
+
+/**
+ * How the planner treats the target repo.
+ *  - greenfield: the repo is (essentially) empty; plan the whole thing.
+ *  - delta:      the repo is an existing codebase — an immutable baseline. Plan only
+ *                the change, the way a real change lands in a mature repo.
+ */
+export type PlanMode = "greenfield" | "delta";
 
 /** Minimal task shape the DAG/supervisor reason over (decoupled from the ORM entity). */
 export interface DagTask {

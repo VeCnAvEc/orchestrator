@@ -63,6 +63,9 @@ export class StoreService implements IStore {
       costMicroUsd: 0,
       budgetMicroUsd,
       repoDir: null,
+      baseBranch: null,
+      planMode: null,
+      changeSlug: null,
       createdAt: this.now(),
       updatedAt: this.now(),
     };

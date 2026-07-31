@@ -47,6 +47,12 @@ const num = (v: string | undefined, dflt: number): number => {
 export type StoreMode = "memory" | "postgres";
 export type QueueMode = "inline" | "bullmq";
 export type RunnerMode = "sim" | "claude";
+/**
+ * Agent memory: off, the Postgres bi-temporal graph with lexical recall, or that plus
+ * vector recall through Qdrant with locally computed embeddings. Memory needs a real
+ * database, so it is forced off when STORE=memory.
+ */
+export type MemoryMode = "off" | "pg" | "hybrid";
 
 export interface AppConfig {
   apiPort: number;
@@ -65,16 +71,26 @@ export interface AppConfig {
   defaultModel: string;
   /** Artificial per-attempt delay in sim mode so the live board is watchable (0 in tests). */
   simDelayMs: number;
+  memory: MemoryMode;
+  qdrantUrl: string;
+  embeddingModel: string;
+  /** Allow adopting an existing repo outside the workspace dir (brownfield mode). */
+  allowExternalRepos: boolean;
 }
 
 export function loadConfig(): AppConfig {
   loadDotenv();
   const e = process.env;
   const workspace = e.WORKSPACE_DIR ?? "./workspace";
+  const store: StoreMode = e.STORE === "postgres" ? "postgres" : "memory";
+  // Memory lives in Postgres; asking for it without a database is a config mistake,
+  // not something to fail on — the loop just runs without memory.
+  const memory: MemoryMode =
+    store !== "postgres" ? "off" : e.MEMORY === "hybrid" ? "hybrid" : e.MEMORY === "pg" ? "pg" : "off";
   return {
     apiPort: num(e.API_PORT, 3000),
     webOrigins: (e.WEB_ORIGIN ?? "http://localhost:5173").split(",").map((s) => s.trim()).filter(Boolean),
-    store: e.STORE === "postgres" ? "postgres" : "memory",
+    store,
     queue: e.QUEUE === "bullmq" ? "bullmq" : "inline",
     runner: e.RUNNER === "claude" ? "claude" : "sim",
     databaseUrl: e.DATABASE_URL ?? "postgres://bos:bos_dev_pw@localhost:5432/bos",
@@ -91,6 +107,10 @@ export function loadConfig(): AppConfig {
     claudeBin: e.CLAUDE_BIN ?? "claude",
     defaultModel: e.CLAUDE_DEFAULT_MODEL ?? "sonnet",
     simDelayMs: num(e.SIM_DELAY_MS, 600),
+    memory,
+    qdrantUrl: e.QDRANT_URL ?? "http://localhost:6333",
+    embeddingModel: e.EMBEDDING_MODEL ?? "Xenova/all-MiniLM-L6-v2",
+    allowExternalRepos: e.ALLOW_EXTERNAL_REPOS !== "false",
   };
 }
 

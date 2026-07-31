@@ -32,6 +32,23 @@ services:
       timeout: 3s
       retries: 10
 
+  # Vector index for agent memory (MEMORY=hybrid). Embeddings are computed locally by
+  # the backend, so this only stores and searches them.
+  qdrant:
+    image: qdrant/qdrant:v1.12.4
+    container_name: bos_qdrant
+    restart: unless-stopped
+    ports:
+      - "${QDRANT_PORT:-6333}:6333"
+    volumes:
+      - qdrantdata:/qdrant/storage
+    healthcheck:
+      test: ["CMD-SHELL", "exec 3<>/dev/tcp/127.0.0.1/6333 && echo -e 'GET /readyz HTTP/1.1\\nhost: localhost\\n' >&3 && head -1 <&3 | grep 200"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
 volumes:
   pgdata:
   redisdata:
+  qdrantdata:

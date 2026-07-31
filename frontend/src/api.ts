@@ -16,7 +16,13 @@ export const api = {
   getRuns: (taskId: string) => get<Run[]>(`/api/tasks/${taskId}/runs`),
   getEvents: (runId: string) => get<RunEvent[]>(`/api/runs/${runId}/events`),
 
-  async createProject(input: { name: string; spec: string; budgetUsd?: number }): Promise<Project> {
+  async createProject(input: {
+    name: string;
+    spec: string;
+    budgetUsd?: number;
+    /** Absolute path of an existing clean git repo → brownfield/delta mode. */
+    repoDir?: string;
+  }): Promise<Project> {
     const res = await fetch("/api/projects", {
       method: "POST",
       headers: { "Content-Type": "application/json" },

@@ -18,6 +18,12 @@ export interface Project {
   tokensOut: number;
   costMicroUsd: number;
   budgetMicroUsd: number;
+  /** Target repo for real runs (null in the simulated demo). */
+  repoDir?: string | null;
+  /** `delta` = a change on an existing codebase; `greenfield` = built from scratch. */
+  planMode?: "greenfield" | "delta" | null;
+  /** Change proposal committed to the target repo (delta mode). */
+  changeSlug?: string | null;
   createdAt: string;
   updatedAt: string;
 }

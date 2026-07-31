@@ -1,6 +1,6 @@
 import { AgentRole } from "../entities/enums";
 import { findCycle } from "./dag";
-import { Plan, PlannedTask } from "./types";
+import { Plan, PlanMode, PlannedTask } from "./types";
 
 /**
  * Planner: turns a spec (TZ) into a validated DAG of tasks. It builds the planner
@@ -15,21 +15,58 @@ export function buildPlannerPrompt(args: {
   spec: string;
   rolePrompt: string;
   skills: string[]; // resolved skill texts
+  /** greenfield (default) plans the whole thing; delta plans a change to existing code. */
+  mode?: PlanMode;
+  /** The project's constitution (standards every task must respect), if it has one. */
+  constitution?: string;
+  /** A short description of the existing repo (tree/stack), for delta planning. */
+  repoSummary?: string;
 }): string {
+  const delta = args.mode === "delta";
   const skills = args.skills.length
     ? `\n\n## Skills you must follow\n\n${args.skills.join("\n\n---\n\n")}`
     : "";
+  const constitution = args.constitution
+    ? `\n\n## Project constitution (binding — every task must respect it)\n\n${args.constitution}`
+    : "";
+  const repo = args.repoSummary ? `\n\n## Existing repository\n\n${args.repoSummary}` : "";
+
+  const contract = delta
+    ? '{ "proposal": "markdown: what changes, what stays untouched, risks, how to roll back", "tasks": [ { "key": "string, unique", "title": "string", "description": "string", "acceptance": "string", "role": "planner|backend|frontend|qa|security|validator", "deps": ["keys of prerequisite tasks"] } ] }'
+    : '{ "tasks": [ { "key": "string, unique", "title": "string", "description": "string", "acceptance": "string", "role": "planner|backend|frontend|qa|security|validator", "deps": ["keys of prerequisite tasks"] } ] }';
+
+  const rules = [
+    "Rules: keys are unique and stable; deps reference existing keys only; no cycles;",
+    "prefer many small atomic tasks; split backend/frontend into separate tasks with a dependency.",
+  ];
+  if (delta) {
+    rules.push(
+      "",
+      "DELTA MODE — this is an existing codebase, not a blank page:",
+      "- The current code is an immutable **baseline**. Plan only the change on top of it.",
+      "- Do NOT plan to rewrite, re-scaffold or 'modernize' anything the spec did not ask for.",
+      "- Reference real paths you saw in the repo; extend the conventions already there",
+      "  (same test runner, same layering, same style) instead of introducing new ones.",
+      "- Read before you plan: inspect the files the change touches.",
+      "- `proposal` is the spec of record for this change and is committed to the repo:",
+      "  state what changes, what explicitly stays untouched, the risks, and the rollback.",
+      "- Keep the plan as small as the change actually is. Two good tasks beat six padded ones.",
+    );
+  }
+
   return [
     args.rolePrompt,
     skills,
-    "\n\n## Spec (TZ)\n\n",
+    constitution,
+    repo,
+    `\n\n## ${delta ? "Change request" : "Spec (TZ)"}\n\n`,
     args.spec,
     "\n\n## Output contract\n\n",
     "Return ONLY a JSON object (optionally in a ```json fence), no prose:",
     "```json",
-    '{ "tasks": [ { "key": "string, unique", "title": "string", "description": "string", "acceptance": "string", "role": "planner|backend|frontend|qa|security|validator", "deps": ["keys of prerequisite tasks"] } ] }',
+    contract,
     "```",
-    "Rules: keys are unique and stable; deps reference existing keys only; no cycles; prefer many small atomic tasks; split backend/frontend into separate tasks with a dependency.",
+    ...rules,
   ].join("\n");
 }
 
@@ -117,5 +154,9 @@ export function parsePlan(text: string): Plan {
   const cyc = findCycle(tasks.map((t) => ({ id: t.key, deps: t.deps, status: "planned" as never })));
   if (cyc.length) throw new PlanValidationError(`plan has a dependency cycle: ${cyc.join(" -> ")}`);
 
-  return { tasks };
+  // Delta plans carry the change proposal that gets committed to the target repo.
+  const proposalRaw = (raw as { proposal?: unknown }).proposal;
+  const proposal = typeof proposalRaw === "string" && proposalRaw.trim() ? proposalRaw.trim() : undefined;
+
+  return proposal ? { tasks, proposal } : { tasks };
 }

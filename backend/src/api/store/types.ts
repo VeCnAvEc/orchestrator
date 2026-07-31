@@ -1,4 +1,5 @@
 import { AgentRole, ProjectStatus, RunStatus, TaskStatus } from "../../entities/enums";
+import { PlanMode } from "../../engine/types";
 
 /** In-memory view models the API serves + streams. Mirror the ORM entities but are
  *  plain objects (the default demo runs without Postgres; the TypeORM adapter is the
@@ -19,6 +20,12 @@ export interface ProjectView {
   budgetMicroUsd: number;
   /** Absolute path of the target git repo the orchestrator builds into (real runs). */
   repoDir: string | null;
+  /** Branch tasks branch off and merge into (`main` for a repo we bootstrapped). */
+  baseBranch: string | null;
+  /** `greenfield` — build it from scratch; `delta` — a change on an existing codebase. */
+  planMode: PlanMode | null;
+  /** Slug of the change proposal committed to the target repo (delta mode). */
+  changeSlug: string | null;
   createdAt: string;
   updatedAt: string;
 }

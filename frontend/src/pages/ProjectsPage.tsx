@@ -55,7 +55,14 @@ export default function ProjectsPage() {
                 className="block rounded-xl border border-slate-800 bg-slate-900/60 p-5 transition hover:border-slate-700 hover:bg-slate-900"
               >
                 <div className="mb-3 flex items-start justify-between gap-2">
-                  <h2 className="font-medium leading-tight">{p.name}</h2>
+                  <h2 className="font-medium leading-tight">
+                    {p.name}
+                    {p.planMode === "delta" && (
+                      <span className="ml-2 rounded bg-sky-500/15 px-1.5 py-0.5 align-middle text-[10px] font-medium uppercase tracking-wide text-sky-300">
+                        delta
+                      </span>
+                    )}
+                  </h2>
                   <StatusBadge status={p.status} />
                 </div>
                 <div className="mb-2 flex items-center justify-between text-xs text-slate-400">
@@ -86,6 +93,7 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
   const [name, setName] = useState("Demo CRM");
   const [spec, setSpec] = useState(SAMPLE_SPEC);
   const [budget, setBudget] = useState(25);
+  const [repoDir, setRepoDir] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -99,7 +107,12 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
     setBusy(true);
     setErr(null);
     try {
-      const p = await api.createProject({ name, spec, budgetUsd: budget });
+      const p = await api.createProject({
+        name,
+        spec,
+        budgetUsd: budget,
+        ...(repoDir.trim() ? { repoDir: repoDir.trim() } : {}),
+      });
       onCreated(p.id);
     } catch (e) {
       setErr((e as Error).message);
@@ -123,7 +136,9 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
           className="mb-4 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm outline-none focus:border-emerald-500"
         />
         <div className="mb-1 flex items-center justify-between">
-          <label className="block text-xs text-slate-400">Spec (TZ)</label>
+          <label className="block text-xs text-slate-400">
+            {repoDir.trim() ? "Change request (delta on the existing code)" : "Spec (TZ)"}
+          </label>
           <label className="cursor-pointer text-xs text-emerald-400 hover:underline">
             upload .md
             <input
@@ -140,6 +155,20 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
           rows={7}
           className="mb-4 w-full resize-none rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs outline-none focus:border-emerald-500"
         />
+        <label className="mb-1 block text-xs text-slate-400">
+          Existing repo <span className="text-slate-500">(optional — brownfield)</span>
+        </label>
+        <input
+          value={repoDir}
+          onChange={(e) => setRepoDir(e.target.value)}
+          placeholder="/absolute/path/to/a/clean/git/repo"
+          className="mb-1 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 font-mono text-xs outline-none focus:border-emerald-500"
+        />
+        <p className="mb-4 text-[11px] leading-relaxed text-slate-500">
+          {repoDir.trim()
+            ? "Delta mode: the planner treats the current code as an immutable baseline, commits a change proposal to spec/changes/, and agents extend what is already there."
+            : "Leave empty to bootstrap a fresh repo in workspace/."}
+        </p>
         <div className="mb-5 flex items-center gap-3">
           <label className="text-xs text-slate-400">Budget $</label>
           <input
