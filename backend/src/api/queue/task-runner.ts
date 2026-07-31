@@ -1,23 +1,21 @@
 import { ConnectionOptions, Job, Queue, Worker } from "bullmq";
 import { planRecovery, RecoveryPlan } from "../../engine/reconcile";
 import { DagTask } from "../../engine/types";
+import { AttemptExecutor, Dispatcher } from "./dispatcher";
 
 /**
- * Durable task queue (BullMQ) — the production replacement for the in-process
- * supervisor loop. Each job is one attempt of one task; retries are re-enqueued with
- * a delay; concurrency is bounded so we never spawn more agents than allowed. On boot
- * `reconcile` re-enqueues anything a crash left mid-flight (snapshot recovery).
+ * Durable task queue (BullMQ) — the production dispatcher. Each job is one attempt of
+ * one task; retries are re-enqueued with a delay; concurrency is bounded so we never
+ * spawn more agents than allowed. Jobs survive a crash in Redis, and on boot
+ * `reconcile` re-enqueues whatever was left mid-flight (snapshot recovery).
  *
  * The actual work is injected as `execOneAttempt`, so this layer stays free of engine
- * details and the same executor is reused by the in-memory path.
+ * details and the same executor is reused by the in-process dispatcher.
  */
 export interface TaskJobData {
   taskId: string;
-}
-
-/** Result of running one attempt: a delay means "retry", undefined means "terminal". */
-export interface AttemptResult {
-  requeueDelayMs?: number;
+  /** Attempt this job represents — only used to make the job id unique. */
+  attempt?: number;
 }
 
 export function parseRedisUrl(url: string): ConnectionOptions {
@@ -29,13 +27,15 @@ export function parseRedisUrl(url: string): ConnectionOptions {
   };
 }
 
-export class TaskRunner {
+export class TaskRunner implements Dispatcher {
   private readonly queue: Queue<TaskJobData>;
   private worker?: Worker<TaskJobData>;
+  /** Monotonic per-task counter so a retry gets a fresh job id. */
+  private readonly seq = new Map<string, number>();
 
   constructor(
     private readonly connection: ConnectionOptions,
-    private readonly execOneAttempt: (taskId: string) => Promise<AttemptResult>,
+    private readonly execOneAttempt: AttemptExecutor,
     private readonly concurrency = 2,
     private readonly queueName = "task-run",
   ) {
@@ -43,10 +43,19 @@ export class TaskRunner {
   }
 
   async enqueue(taskId: string, delayMs = 0): Promise<void> {
+    const attempt = (this.seq.get(taskId) ?? 0) + 1;
+    this.seq.set(taskId, attempt);
     await this.queue.add(
       "run",
-      { taskId },
-      { delay: delayMs, attempts: 1, removeOnComplete: 500, removeOnFail: 500 },
+      { taskId, attempt },
+      {
+        delay: delayMs,
+        attempts: 1,
+        // Dedupe: a task already waiting for the same attempt is not queued twice.
+        jobId: `${taskId}#${attempt}`,
+        removeOnComplete: 500,
+        removeOnFail: 500,
+      },
     );
   }
 
@@ -56,7 +65,7 @@ export class TaskRunner {
       this.queueName,
       async (job: Job<TaskJobData>) => {
         const result = await this.execOneAttempt(job.data.taskId);
-        if (result.requeueDelayMs !== undefined) {
+        if (result?.requeueDelayMs !== undefined) {
           await this.enqueue(job.data.taskId, result.requeueDelayMs);
         }
       },

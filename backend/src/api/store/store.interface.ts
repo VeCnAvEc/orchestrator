@@ -1,35 +1,53 @@
 import { EventView, ProjectView, RunView, StoreEvent, TaskView } from "./types";
 
+/** A task as handed to the store before it has an id/timestamps. */
+export type NewTask = Omit<TaskView, "id" | "createdAt" | "updatedAt">;
+
+/** Project spend after an atomic increment, and whether the cap is now exhausted. */
+export interface SpendState {
+  spentMicroUsd: number;
+  budgetMicroUsd: number;
+  exhausted: boolean;
+}
+
 /**
  * The store surface the API + orchestrator depend on. Two implementations:
  *  - StoreService     — in-memory (default demo).
  *  - TypeOrmStore     — Postgres-backed (production; same event emissions).
  * Depending on this interface (not the concrete class) is what makes the swap clean.
+ *
+ * Everything is async so the Postgres implementation is a drop-in: the in-memory one
+ * simply resolves immediately.
  */
 export interface IStore {
   on(fn: (e: StoreEvent) => void): () => void;
 
-  createProject(name: string, spec: string, budgetMicroUsd: number): ProjectView;
-  listProjects(): ProjectView[];
-  getProject(id: string): ProjectView | undefined;
-  patchProject(id: string, patch: Partial<ProjectView>): ProjectView;
+  createProject(name: string, spec: string, budgetMicroUsd: number): Promise<ProjectView>;
+  listProjects(): Promise<ProjectView[]>;
+  getProject(id: string): Promise<ProjectView | undefined>;
+  patchProject(id: string, patch: Partial<ProjectView>): Promise<ProjectView>;
 
-  createTask(t: Omit<TaskView, "id" | "createdAt" | "updatedAt">): TaskView;
-  listTasks(projectId: string): TaskView[];
-  getTask(id: string): TaskView | undefined;
-  patchTask(id: string, patch: Partial<TaskView>): TaskView;
-  emptyTask(
-    projectId: string,
-    fields: Partial<TaskView>,
-  ): Omit<TaskView, "id" | "createdAt" | "updatedAt">;
+  createTask(t: NewTask): Promise<TaskView>;
+  listTasks(projectId: string): Promise<TaskView[]>;
+  getTask(id: string): Promise<TaskView | undefined>;
+  patchTask(id: string, patch: Partial<TaskView>): Promise<TaskView>;
+  /** Pure helper: task defaults. Sync — it touches no storage. */
+  emptyTask(projectId: string, fields: Partial<TaskView>): NewTask;
 
-  startRun(r: Omit<RunView, "id" | "startedAt" | "endedAt" | "status">): RunView;
-  patchRun(id: string, patch: Partial<RunView>): RunView;
-  listRuns(taskId: string): RunView[];
-  getRun(id: string): RunView | undefined;
+  startRun(r: Omit<RunView, "id" | "startedAt" | "endedAt" | "status">): Promise<RunView>;
+  patchRun(id: string, patch: Partial<RunView>): Promise<RunView>;
+  listRuns(taskId: string): Promise<RunView[]>;
+  getRun(id: string): Promise<RunView | undefined>;
 
-  appendEvent(runId: string, type: string, payload: Record<string, unknown>): EventView;
-  listEvents(runId: string): EventView[];
+  appendEvent(runId: string, type: string, payload: Record<string, unknown>): Promise<EventView>;
+  listEvents(runId: string): Promise<EventView[]>;
+
+  /**
+   * Atomically add run cost to the project's spend and report the new state. The
+   * Postgres implementation does this in a transaction with a row lock, so parallel
+   * agents can never both slip past the project budget cap.
+   */
+  addSpend(projectId: string, deltaMicroUsd: number): Promise<SpendState>;
 }
 
 /** DI token for injecting the active store implementation. */

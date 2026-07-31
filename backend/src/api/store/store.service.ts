@@ -14,13 +14,13 @@ import {
   StoreEvent,
   TaskView,
 } from "./types";
-import { IStore } from "./store.interface";
+import { IStore, NewTask, SpendState } from "./store.interface";
 
 /**
  * In-memory store + event bus. It is the single source of truth for the default
  * (zero-setup) demo and the place every mutation emits a `StoreEvent` from — the
- * WebSocket gateway forwards those to the browser for the live board. A TypeORM-backed
- * implementation of the same surface is the production swap.
+ * WebSocket gateway forwards those to the browser for the live board. TypeOrmStore
+ * implements the same async surface against Postgres for production.
  */
 @Injectable()
 export class StoreService implements IStore {
@@ -47,7 +47,7 @@ export class StoreService implements IStore {
   }
 
   // ── Projects ──────────────────────────────────────────────
-  createProject(name: string, spec: string, budgetMicroUsd: number): ProjectView {
+  async createProject(name: string, spec: string, budgetMicroUsd: number): Promise<ProjectView> {
     const id = randomUUID();
     const p: ProjectView = {
       id,
@@ -62,6 +62,7 @@ export class StoreService implements IStore {
       tokensOut: 0,
       costMicroUsd: 0,
       budgetMicroUsd,
+      repoDir: null,
       createdAt: this.now(),
       updatedAt: this.now(),
     };
@@ -70,14 +71,14 @@ export class StoreService implements IStore {
     return p;
   }
 
-  listProjects(): ProjectView[] {
+  async listProjects(): Promise<ProjectView[]> {
     return [...this.projects.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   }
-  getProject(id: string): ProjectView | undefined {
+  async getProject(id: string): Promise<ProjectView | undefined> {
     return this.projects.get(id);
   }
 
-  patchProject(id: string, patch: Partial<ProjectView>): ProjectView {
+  async patchProject(id: string, patch: Partial<ProjectView>): Promise<ProjectView> {
     const p = this.projects.get(id);
     if (!p) throw new Error(`project ${id} not found`);
     Object.assign(p, patch, { updatedAt: this.now() });
@@ -87,7 +88,7 @@ export class StoreService implements IStore {
   }
 
   private recomputeProject(p: ProjectView) {
-    const tasks = this.listTasks(p.id);
+    const tasks = this.tasksOf(p.id);
     p.taskCount = tasks.length;
     p.doneCount = tasks.filter((t) => t.status === TaskStatus.Done).length;
     p.failedCount = tasks.filter((t) => t.status === TaskStatus.Failed).length;
@@ -97,8 +98,23 @@ export class StoreService implements IStore {
     p.costMicroUsd = tasks.reduce((s, t) => s + t.costMicroUsd, 0);
   }
 
+  /**
+   * Project spend is tracked on the tasks, so an increment is just a recompute here —
+   * single-threaded JS gives the atomicity Postgres needs a transaction for.
+   */
+  async addSpend(projectId: string, _deltaMicroUsd: number): Promise<SpendState> {
+    const p = this.projects.get(projectId);
+    if (!p) throw new Error(`project ${projectId} not found`);
+    this.recomputeProject(p);
+    return {
+      spentMicroUsd: p.costMicroUsd,
+      budgetMicroUsd: p.budgetMicroUsd,
+      exhausted: p.budgetMicroUsd > 0 && p.costMicroUsd >= p.budgetMicroUsd,
+    };
+  }
+
   // ── Tasks ─────────────────────────────────────────────────
-  createTask(t: Omit<TaskView, "id" | "createdAt" | "updatedAt">): TaskView {
+  async createTask(t: NewTask): Promise<TaskView> {
     const id = randomUUID();
     const task: TaskView = { ...t, id, createdAt: this.now(), updatedAt: this.now() };
     this.tasks.set(id, task);
@@ -106,28 +122,35 @@ export class StoreService implements IStore {
     return task;
   }
 
-  listTasks(projectId: string): TaskView[] {
+  private tasksOf(projectId: string): TaskView[] {
     return [...this.tasks.values()]
       .filter((t) => t.projectId === projectId)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   }
-  getTask(id: string): TaskView | undefined {
+
+  async listTasks(projectId: string): Promise<TaskView[]> {
+    return this.tasksOf(projectId);
+  }
+  async getTask(id: string): Promise<TaskView | undefined> {
     return this.tasks.get(id);
   }
 
-  patchTask(id: string, patch: Partial<TaskView>): TaskView {
+  async patchTask(id: string, patch: Partial<TaskView>): Promise<TaskView> {
     const t = this.tasks.get(id);
     if (!t) throw new Error(`task ${id} not found`);
     Object.assign(t, patch, { updatedAt: this.now() });
     this.tasks.set(id, t);
     this.emit({ kind: "task.updated", task: t });
-    this.recomputeProject(this.projects.get(t.projectId)!);
-    this.emit({ kind: "project.updated", project: this.projects.get(t.projectId)! });
+    const p = this.projects.get(t.projectId);
+    if (p) {
+      this.recomputeProject(p);
+      this.emit({ kind: "project.updated", project: p });
+    }
     return t;
   }
 
   // ── Runs + events ─────────────────────────────────────────
-  startRun(r: Omit<RunView, "id" | "startedAt" | "endedAt" | "status">): RunView {
+  async startRun(r: Omit<RunView, "id" | "startedAt" | "endedAt" | "status">): Promise<RunView> {
     const id = randomUUID();
     const run: RunView = { ...r, id, status: RunStatus.Running, startedAt: this.now(), endedAt: null };
     this.runs.set(id, run);
@@ -136,7 +159,7 @@ export class StoreService implements IStore {
     return run;
   }
 
-  patchRun(id: string, patch: Partial<RunView>): RunView {
+  async patchRun(id: string, patch: Partial<RunView>): Promise<RunView> {
     const r = this.runs.get(id);
     if (!r) throw new Error(`run ${id} not found`);
     Object.assign(r, patch);
@@ -145,16 +168,16 @@ export class StoreService implements IStore {
     return r;
   }
 
-  listRuns(taskId: string): RunView[] {
+  async listRuns(taskId: string): Promise<RunView[]> {
     return [...this.runs.values()]
       .filter((r) => r.taskId === taskId)
       .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
   }
-  getRun(id: string): RunView | undefined {
+  async getRun(id: string): Promise<RunView | undefined> {
     return this.runs.get(id);
   }
 
-  appendEvent(runId: string, type: string, payload: Record<string, unknown>): EventView {
+  async appendEvent(runId: string, type: string, payload: Record<string, unknown>): Promise<EventView> {
     const list = this.events.get(runId) ?? [];
     const ev: EventView = { id: randomUUID(), runId, seq: list.length, type, payload, ts: this.now() };
     list.push(ev);
@@ -162,12 +185,12 @@ export class StoreService implements IStore {
     this.emit({ kind: "run.event", runId, event: ev });
     return ev;
   }
-  listEvents(runId: string): EventView[] {
+  async listEvents(runId: string): Promise<EventView[]> {
     return this.events.get(runId) ?? [];
   }
 
   // Convenience factory for task creation defaults.
-  emptyTask(projectId: string, fields: Partial<TaskView>): Omit<TaskView, "id" | "createdAt" | "updatedAt"> {
+  emptyTask(projectId: string, fields: Partial<TaskView>): NewTask {
     return {
       projectId,
       title: "",

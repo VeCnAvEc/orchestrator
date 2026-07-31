@@ -17,6 +17,8 @@ export interface ProjectView {
   tokensOut: number;
   costMicroUsd: number;
   budgetMicroUsd: number;
+  /** Absolute path of the target git repo the orchestrator builds into (real runs). */
+  repoDir: string | null;
   createdAt: string;
   updatedAt: string;
 }

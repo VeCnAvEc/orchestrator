@@ -7,14 +7,15 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "lint": "eslint \"src/**/*.ts\"",
+    "lint": "eslint \"src/**/*.ts\" \"test/**/*.ts\" \"scripts/**/*.ts\"",
     "dev:api": "node --watch -r ts-node/register/transpile-only src/api/main.ts",
     "start:api": "node -r ts-node/register/transpile-only src/api/main.ts",
     "start:tg": "node -r ts-node/register/transpile-only src/tg/main.ts",
     "typeorm": "tsx ./node_modules/typeorm/cli.js -d src/entities/data-source.ts",
     "migration:run": "npm run typeorm -- migration:run",
     "migration:revert": "npm run typeorm -- migration:revert",
-    "migration:generate": "tsx ./node_modules/typeorm/cli.js migration:generate -d src/entities/data-source.ts"
+    "migration:generate": "tsx ./node_modules/typeorm/cli.js migration:generate -d src/entities/data-source.ts",
+    "smoke:agent": "node -r ts-node/register/transpile-only scripts/smoke-agent.ts"
   },
   "dependencies": {
     "@nestjs/common": "^10.4.15",
@@ -33,11 +34,14 @@
     "typeorm": "^0.3.20"
   },
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@types/node": "^22.10.2",
+    "eslint": "^9.39.5",
     "pg-mem": "^3.0.5",
     "ts-node": "^10.9.2",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2",
+    "typescript-eslint": "^8.65.0",
     "vitest": "^2.1.8"
   },
   "allowScripts": {

@@ -39,6 +39,21 @@ function finish(code) {
   process.stdout.end(() => process.exit(code));
 }
 
+/** Scenarios below act on the cwd like a real coding agent would (worktree tests). */
+async function writeFile(name, content) {
+  const { writeFile } = await import("node:fs/promises");
+  await writeFile(name, content, "utf8");
+}
+function git(args) {
+  return new Promise((resolve) => {
+    import("node:child_process").then(({ spawn }) => {
+      const c = spawn("git", args, { cwd: process.cwd() });
+      c.on("close", (code) => resolve(code));
+      c.on("error", () => resolve(null));
+    });
+  });
+}
+
 switch (scenario) {
   case "success":
     out({ type: "assistant", message: { usage: baseUsage } });
@@ -83,6 +98,42 @@ switch (scenario) {
   case "hang":
     // Never emits a result; the driver's timeout must kill it.
     setInterval(() => {}, 1000);
+    break;
+
+  // Writes a file in the worktree AND commits it — the shape the gate accepts.
+  case "code":
+    out({ type: "assistant", message: { usage: baseUsage, content: [{ type: "tool_use", name: "Write" }] } });
+    await writeFile(process.env.FAKE_FILE || "feature.txt", "implemented by the fake agent\n");
+    await git(["add", "-A"]);
+    await git(["commit", "-m", "feat: fake agent implementation"]);
+    out({ ...resultBase, subtype: "success", is_error: false, result: "implemented and committed" });
+    finish(0);
+    break;
+
+  // Does the work but leaves it uncommitted — the gate's commit stage must catch it.
+  case "no_commit":
+    await writeFile(process.env.FAKE_FILE || "feature.txt", "uncommitted work\n");
+    out({ ...resultBase, subtype: "success", is_error: false, result: "wrote the file" });
+    finish(0);
+    break;
+
+  // Planner output: a small DAG in the contract the planner parser expects.
+  case "plan":
+    out({
+      ...resultBase,
+      subtype: "success",
+      is_error: false,
+      result:
+        "```json\n" +
+        JSON.stringify({
+          tasks: [
+            { key: "api", title: "API", description: "build the API", acceptance: "tests pass", role: "backend", deps: [] },
+            { key: "ui", title: "UI", description: "build the UI", acceptance: "renders", role: "frontend", deps: ["api"] },
+          ],
+        }) +
+        "\n```",
+    });
+    finish(0);
     break;
 
   default:

@@ -12,20 +12,24 @@ import {
   TaskStatus,
 } from "../../entities/enums";
 import { EventView, ProjectView, RunView, StoreEvent, TaskView } from "./types";
+import { IStore, NewTask, SpendState } from "./store.interface";
 
 /**
  * Postgres-backed store (TypeORM) — the production persistence behind the same event
  * surface the in-memory StoreService exposes. Money/token bigints are normalized to
- * numbers at the boundary (pg returns strings, pg-mem returns numbers). Validated
- * against pg-mem in test/typeorm-store.test.ts, so it needs no live DB to verify.
+ * numbers at the boundary (pg returns strings, pg-mem returns numbers); callers only
+ * ever see the plain view models.
  *
- * Methods are async (unlike the sync demo store); wiring it into the live loop means
- * awaiting the store — tracked as the next step in .claude/TASKS.md.
+ * Validated against pg-mem in test/typeorm-store.test.ts, so it needs no live DB to
+ * verify, and driven for real by `STORE=postgres`.
  */
 const n = (v: unknown): number => (v == null ? 0 : Number(v));
 const iso = (d: Date | string): string => (typeof d === "string" ? d : d.toISOString());
+/** bigint columns are strings in pg; accept either shape from callers. */
+const big = (v: number | string | undefined): string | undefined =>
+  v === undefined ? undefined : String(v);
 
-export class TypeOrmStore {
+export class TypeOrmStore implements IStore {
   private readonly bus = new EventEmitter();
   private readonly projects: Repository<Project>;
   private readonly tasks: Repository<Task>;
@@ -85,6 +89,7 @@ export class TypeOrmStore {
       tokensOut: tasks.reduce((s, t) => s + n(t.tokensOut), 0),
       costMicroUsd: tasks.reduce((s, t) => s + n(t.costMicroUsd), 0),
       budgetMicroUsd: n(p.budgetMicroUsd),
+      repoDir: p.repoDir ?? null,
       createdAt: iso(p.createdAt),
       updatedAt: iso(p.updatedAt),
     };
@@ -112,7 +117,12 @@ export class TypeOrmStore {
   // ── projects ──────────────────────────────────────────────
   async createProject(name: string, spec: string, budgetMicroUsd: number): Promise<ProjectView> {
     const p = await this.projects.save(
-      this.projects.create({ name, spec, status: ProjectStatus.Planning, budgetMicroUsd: String(budgetMicroUsd) }),
+      this.projects.create({
+        name,
+        spec,
+        status: ProjectStatus.Planning,
+        budgetMicroUsd: String(budgetMicroUsd),
+      }),
     );
     const view = await this.projectView(p);
     this.emit({ kind: "project.updated", project: view });
@@ -126,23 +136,62 @@ export class TypeOrmStore {
     const p = await this.projects.findOne({ where: { id } });
     return p ? this.projectView(p) : undefined;
   }
-  async patchProject(id: string, patch: Partial<Project>): Promise<ProjectView> {
-    await this.projects.update(id, patch as QueryDeepPartialEntity<Project>);
+  async patchProject(id: string, patch: Partial<ProjectView>): Promise<ProjectView> {
+    const entityPatch: QueryDeepPartialEntity<Project> = {
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.spec !== undefined ? { spec: patch.spec } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.progress !== undefined ? { progress: patch.progress } : {}),
+      ...(patch.repoDir !== undefined ? { repoDir: patch.repoDir } : {}),
+      ...(patch.budgetMicroUsd !== undefined ? { budgetMicroUsd: big(patch.budgetMicroUsd) } : {}),
+    };
+    if (Object.keys(entityPatch).length) await this.projects.update(id, entityPatch);
     const view = await this.getProject(id);
     if (!view) throw new Error(`project ${id} not found`);
     this.emit({ kind: "project.updated", project: view });
     return view;
   }
 
+  /**
+   * Transactional project budget: one atomic `UPDATE ... RETURNING` increments the
+   * spend counter and hands back the post-increment state, so two agents finishing at
+   * the same time can never both read a stale "budget left" and slip past the cap.
+   */
+  async addSpend(projectId: string, deltaMicroUsd: number): Promise<SpendState> {
+    type SpendRow = { spentMicroUsd: string | number; budgetMicroUsd: string | number };
+    const result = (await this.ds.query(
+      `UPDATE "project"
+          SET "spentMicroUsd" = "spentMicroUsd" + $1,
+              "updatedAt" = now()
+        WHERE "id" = $2
+      RETURNING "spentMicroUsd", "budgetMicroUsd"`,
+      [Math.round(deltaMicroUsd), projectId],
+    )) as SpendRow[] | [SpendRow[], number];
+    // pg returns the rows; some drivers (and pg-mem) return [rows, affectedCount].
+    const rows: SpendRow[] = Array.isArray(result[0]) ? (result[0] as SpendRow[]) : (result as SpendRow[]);
+    const row = rows[0];
+    if (!row) throw new Error(`project ${projectId} not found`);
+    const spent = n(row.spentMicroUsd);
+    const budget = n(row.budgetMicroUsd);
+    return { spentMicroUsd: spent, budgetMicroUsd: budget, exhausted: budget > 0 && spent >= budget };
+  }
+
   // ── tasks ─────────────────────────────────────────────────
-  async createTask(t: Partial<Task> & { projectId: string; title: string; description: string }): Promise<TaskView> {
+  async createTask(t: NewTask): Promise<TaskView> {
     const task = await this.tasks.save(
       this.tasks.create({
-        role: AgentRole.Backend,
-        status: TaskStatus.Planned,
-        acceptance: "",
-        deps: [],
-        ...t,
+        projectId: t.projectId,
+        title: t.title,
+        description: t.description,
+        acceptance: t.acceptance ?? "",
+        role: t.role ?? AgentRole.Backend,
+        status: t.status ?? TaskStatus.Planned,
+        attempts: t.attempts ?? 0,
+        deps: t.deps ?? [],
+        feedback: t.feedback ?? null,
+        tokensIn: big(t.tokensIn ?? 0),
+        tokensOut: big(t.tokensOut ?? 0),
+        costMicroUsd: big(t.costMicroUsd ?? 0),
       }),
     );
     const view = this.taskView(task);
@@ -157,27 +206,89 @@ export class TypeOrmStore {
     const t = await this.tasks.findOne({ where: { id } });
     return t ? this.taskView(t) : undefined;
   }
-  async patchTask(id: string, patch: Partial<Task>): Promise<TaskView> {
-    await this.tasks.update(id, patch as QueryDeepPartialEntity<Task>);
+  async patchTask(id: string, patch: Partial<TaskView>): Promise<TaskView> {
+    const entityPatch: QueryDeepPartialEntity<Task> = {
+      ...(patch.title !== undefined ? { title: patch.title } : {}),
+      ...(patch.description !== undefined ? { description: patch.description } : {}),
+      ...(patch.acceptance !== undefined ? { acceptance: patch.acceptance } : {}),
+      ...(patch.role !== undefined ? { role: patch.role } : {}),
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.attempts !== undefined ? { attempts: patch.attempts } : {}),
+      ...(patch.deps !== undefined ? { deps: patch.deps } : {}),
+      ...(patch.feedback !== undefined ? { feedback: patch.feedback } : {}),
+      ...(patch.tokensIn !== undefined ? { tokensIn: big(patch.tokensIn) } : {}),
+      ...(patch.tokensOut !== undefined ? { tokensOut: big(patch.tokensOut) } : {}),
+      ...(patch.costMicroUsd !== undefined ? { costMicroUsd: big(patch.costMicroUsd) } : {}),
+    };
+    if (Object.keys(entityPatch).length) await this.tasks.update(id, entityPatch);
     const t = await this.tasks.findOne({ where: { id } });
     if (!t) throw new Error(`task ${id} not found`);
     const view = this.taskView(t);
     this.emit({ kind: "task.updated", task: view });
-    // keep project aggregates fresh
+    // keep project aggregates fresh on the live board
     const p = await this.projects.findOne({ where: { id: t.projectId } });
     if (p) this.emit({ kind: "project.updated", project: await this.projectView(p) });
     return view;
   }
 
+  emptyTask(projectId: string, fields: Partial<TaskView>): NewTask {
+    return {
+      projectId,
+      title: "",
+      description: "",
+      acceptance: "",
+      role: AgentRole.Backend,
+      status: TaskStatus.Planned,
+      attempts: 0,
+      deps: [],
+      feedback: null,
+      tokensIn: 0,
+      tokensOut: 0,
+      costMicroUsd: 0,
+      ...fields,
+    };
+  }
+
   // ── runs + events ─────────────────────────────────────────
-  async startRun(r: Partial<Run> & { taskId: string; attempt: number; role: AgentRole }): Promise<RunView> {
-    const run = await this.runs.save(this.runs.create({ status: RunStatus.Running, ...r }));
+  async startRun(r: Omit<RunView, "id" | "startedAt" | "endedAt" | "status">): Promise<RunView> {
+    const run = await this.runs.save(
+      this.runs.create({
+        taskId: r.taskId,
+        attempt: r.attempt,
+        role: r.role,
+        model: r.model ?? null,
+        status: RunStatus.Running,
+        outcome: r.outcome ?? null,
+        numTurns: r.numTurns ?? 0,
+        durationMs: r.durationMs ?? 0,
+        tokensIn: big(r.tokensIn ?? 0),
+        tokensOut: big(r.tokensOut ?? 0),
+        costMicroUsd: big(r.costMicroUsd ?? 0),
+        gateResult: r.gateResult ?? null,
+      }),
+    );
     const view = this.runView(run);
     this.emit({ kind: "run.updated", run: view });
     return view;
   }
-  async patchRun(id: string, patch: Partial<Run>): Promise<RunView> {
-    await this.runs.update(id, patch as QueryDeepPartialEntity<Run>);
+  async patchRun(id: string, patch: Partial<RunView>): Promise<RunView> {
+    // `gateResult` is an opaque jsonb blob; TypeORM's deep-partial type can't express
+    // that, so the patch is assembled plainly and cast once at the update call.
+    const entityPatch: Record<string, unknown> = {
+      ...(patch.status !== undefined ? { status: patch.status } : {}),
+      ...(patch.outcome !== undefined ? { outcome: patch.outcome } : {}),
+      ...(patch.model !== undefined ? { model: patch.model } : {}),
+      ...(patch.numTurns !== undefined ? { numTurns: patch.numTurns } : {}),
+      ...(patch.durationMs !== undefined ? { durationMs: patch.durationMs } : {}),
+      ...(patch.tokensIn !== undefined ? { tokensIn: big(patch.tokensIn) } : {}),
+      ...(patch.tokensOut !== undefined ? { tokensOut: big(patch.tokensOut) } : {}),
+      ...(patch.costMicroUsd !== undefined ? { costMicroUsd: big(patch.costMicroUsd) } : {}),
+      ...(patch.gateResult !== undefined ? { gateResult: patch.gateResult } : {}),
+      ...(patch.endedAt !== undefined ? { endedAt: patch.endedAt ? new Date(patch.endedAt) : null } : {}),
+    };
+    if (Object.keys(entityPatch).length) {
+      await this.runs.update(id, entityPatch as QueryDeepPartialEntity<Run>);
+    }
     const run = await this.runs.findOne({ where: { id } });
     if (!run) throw new Error(`run ${id} not found`);
     const view = this.runView(run);
@@ -187,6 +298,10 @@ export class TypeOrmStore {
   async listRuns(taskId: string): Promise<RunView[]> {
     const rs = await this.runs.find({ where: { taskId }, order: { startedAt: "ASC" } });
     return rs.map((r) => this.runView(r));
+  }
+  async getRun(id: string): Promise<RunView | undefined> {
+    const r = await this.runs.findOne({ where: { id } });
+    return r ? this.runView(r) : undefined;
   }
 
   async appendEvent(runId: string, type: string, payload: Record<string, unknown>): Promise<EventView> {

@@ -87,6 +87,23 @@ export async function isDirty(worktreePath: string): Promise<boolean> {
   return out.length > 0;
 }
 
+/**
+ * Snapshot recovery: tear down whatever a crashed run left behind for a task, without
+ * knowing the worktree path (that lived in the dead process's memory). Idempotent —
+ * a task with nothing left over is a no-op.
+ */
+export async function pruneTaskWorktree(repoDir: string, taskId: string): Promise<void> {
+  const paths = await listWorktrees(repoDir).catch(() => [] as string[]);
+  for (const p of paths) {
+    if (p.endsWith(`/${taskId}`) || p.endsWith(`\\${taskId}`)) {
+      await git(["worktree", "remove", "--force", p], repoDir);
+      await rm(p, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+  await git(["worktree", "prune"], repoDir);
+  await git(["branch", "-D", `task/${taskId}`], repoDir);
+}
+
 /** List orphan worktrees for snapshot-recovery reconciliation on daemon boot. */
 export async function listWorktrees(repoDir: string): Promise<string[]> {
   const out = await gitOrThrow(["worktree", "list", "--porcelain"], repoDir);

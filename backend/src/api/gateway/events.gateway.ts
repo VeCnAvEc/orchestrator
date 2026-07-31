@@ -1,15 +1,17 @@
-import { OnModuleInit } from "@nestjs/common";
+import { Inject, OnModuleInit } from "@nestjs/common";
 import {
   OnGatewayConnection,
   WebSocketGateway,
   WebSocketServer,
 } from "@nestjs/websockets";
 import { Server, Socket } from "socket.io";
-import { StoreService } from "../store/store.service";
+import { IStore, STORE } from "../store/store.interface";
 
 /**
  * Broadcasts every StoreEvent to connected browsers as a single `store` event.
- * The frontend maps these into its cache for the live board — no polling.
+ * The frontend maps these into its cache for the live board — no polling. It listens
+ * on the IStore surface, so the same stream works whether state lives in memory or
+ * in Postgres.
  */
 @WebSocketGateway({
   cors: { origin: process.env.WEB_ORIGIN?.split(",") ?? "*" },
@@ -17,7 +19,7 @@ import { StoreService } from "../store/store.service";
 export class EventsGateway implements OnModuleInit, OnGatewayConnection {
   @WebSocketServer() server!: Server;
 
-  constructor(private readonly store: StoreService) {}
+  constructor(@Inject(STORE) private readonly store: IStore) {}
 
   onModuleInit() {
     this.store.on((event) => this.server?.emit("store", event));

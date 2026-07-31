@@ -84,10 +84,11 @@ export async function executeTask(input: ExecuteTaskInput): Promise<ExecuteResul
     if (decision.action === "merge") {
       await input.ports.worktree.merge(wt);
       merged = true;
-    } else {
-      // retry / fail / escalate → the worktree is thrown away; git stays clean.
-      await input.ports.worktree.destroy(wt);
     }
+    // Either way the worktree is disposable afterwards: merged work lives in the merge
+    // commit on base, rejected work is thrown away. Leaving it would leak a checkout
+    // (and a branch) per attempt for the life of the daemon.
+    await input.ports.worktree.destroy(wt);
 
     const feedback = merged
       ? ""

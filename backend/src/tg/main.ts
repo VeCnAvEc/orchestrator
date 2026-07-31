@@ -1,4 +1,5 @@
 import { Bot, Context } from "grammy";
+import { loadConfig } from "../common/env";
 
 /**
  * Telegram intake listener (grammY). A message or an uploaded .md file becomes a
@@ -9,8 +10,10 @@ import { Bot, Context } from "grammy";
  * the spec text is untrusted and is length-bounded (the API bounds it again).
  */
 
+const config = loadConfig();
 const TOKEN = process.env.TELEGRAM_BOT_TOKEN ?? "";
-const API_URL = process.env.API_URL ?? "http://localhost:3000";
+const API_URL = process.env.API_URL ?? `http://localhost:${config.apiPort}`;
+const BOARD_URL = config.webOrigins[0] ?? "http://localhost:5173";
 const ALLOWED = new Set(
   (process.env.TELEGRAM_ALLOWED_IDS ?? "")
     .split(",")
@@ -63,7 +66,7 @@ bot.on("message:document", async (ctx) => {
     const url = `https://api.telegram.org/file/bot${TOKEN}/${file.file_path}`;
     const spec = (await (await fetch(url)).text()).slice(0, MAX_SPEC);
     const id = await submitSpec((doc.file_name ?? "spec").replace(/\.(md|txt)$/i, ""), spec);
-    await ctx.reply(`Project created: ${id}\nBoard: ${API_URL.replace(":3000", ":5173")}/projects/${id}`);
+    await ctx.reply(`Project created: ${id}\nBoard: ${BOARD_URL}/projects/${id}`);
   } catch (e) {
     await ctx.reply(`Failed: ${(e as Error).message}`);
   }
@@ -77,7 +80,7 @@ bot.on("message:text", async (ctx) => {
   const name = text.split("\n")[0].slice(0, 60) || "Telegram spec";
   try {
     const id = await submitSpec(name, text);
-    await ctx.reply(`Project created: ${id}\nBoard: ${API_URL.replace(":3000", ":5173")}/projects/${id}`);
+    await ctx.reply(`Project created: ${id}\nBoard: ${BOARD_URL}/projects/${id}`);
   } catch (e) {
     await ctx.reply(`Failed: ${(e as Error).message}`);
   }

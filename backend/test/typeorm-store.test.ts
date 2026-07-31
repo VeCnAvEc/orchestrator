@@ -39,11 +39,15 @@ describe("TypeOrmStore (pg-mem)", () => {
     const project = await store.createProject("CRM", "spec", 25_000_000);
     expect(project.status).toBe("planning");
 
-    const t1 = await store.createTask({ projectId: project.id, title: "schema", description: "db", role: AgentRole.Backend });
-    await store.createTask({ projectId: project.id, title: "api", description: "crud", role: AgentRole.Backend });
+    const t1 = await store.createTask(
+      store.emptyTask(project.id, { title: "schema", description: "db", role: AgentRole.Backend }),
+    );
+    await store.createTask(
+      store.emptyTask(project.id, { title: "api", description: "crud", role: AgentRole.Backend }),
+    );
 
     // Complete one task with telemetry.
-    await store.patchTask(t1.id, { status: TaskStatus.Done, costMicroUsd: "12300", tokensIn: "100", tokensOut: "50" });
+    await store.patchTask(t1.id, { status: TaskStatus.Done, costMicroUsd: 12_300, tokensIn: 100, tokensOut: 50 });
 
     const p = await store.getProject(project.id);
     expect(p?.taskCount).toBe(2);
@@ -55,10 +59,22 @@ describe("TypeOrmStore (pg-mem)", () => {
 
   it("records runs and an ordered event transcript", async () => {
     const project = await store.createProject("P", "s", 0);
-    const task = await store.createTask({ projectId: project.id, title: "t", description: "d" });
+    const task = await store.createTask(store.emptyTask(project.id, { title: "t", description: "d" }));
 
-    const run = await store.startRun({ taskId: task.id, attempt: 1, role: AgentRole.Backend, model: "sonnet" });
-    await store.patchRun(run.id, { status: RunStatus.Success, outcome: "ok", costMicroUsd: "999", numTurns: 3 });
+    const run = await store.startRun({
+      taskId: task.id,
+      attempt: 1,
+      role: AgentRole.Backend,
+      model: "sonnet",
+      outcome: null,
+      numTurns: 0,
+      durationMs: 0,
+      tokensIn: 0,
+      tokensOut: 0,
+      costMicroUsd: 0,
+      gateResult: null,
+    });
+    await store.patchRun(run.id, { status: RunStatus.Success, outcome: "ok", costMicroUsd: 999, numTurns: 3 });
 
     await store.appendEvent(run.id, "system", { subtype: "init" });
     await store.appendEvent(run.id, "result", { subtype: "success" });
@@ -77,8 +93,12 @@ describe("TypeOrmStore (pg-mem)", () => {
     const seen: string[] = [];
     store.on((e) => seen.push(e.kind));
     const project = await store.createProject("P", "s", 0);
-    await store.createTask({ projectId: project.id, title: "t", description: "d" });
+    await store.createTask(store.emptyTask(project.id, { title: "t", description: "d" }));
     expect(seen).toContain("project.updated");
     expect(seen).toContain("task.updated");
   });
+
+  // NOTE: the transactional budget (`addSpend`) is verified against a REAL Postgres in
+  // test/postgres.integration.test.ts — pg-mem string-concatenates bigint arithmetic
+  // ("0" + 500 → "0500"), so it cannot validate money math.
 });

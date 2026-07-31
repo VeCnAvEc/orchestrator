@@ -1,9 +1,13 @@
 import { defineConfig, devices } from "@playwright/test";
+import { API_URL, WEB_PORT } from "./root-env";
 
 /**
- * E2E config. Boots the NestJS API (:3000) and the Vite app (:5173) — or reuses
- * them if already running — then drives the live board in a real browser.
+ * E2E config. Boots the NestJS API and the Vite app — or reuses them if already
+ * running — then drives the live board in a real browser. Ports come from the
+ * repo-root .env, so the suite follows the backend wherever it listens.
  */
+const WEB_URL = `http://localhost:${WEB_PORT}`;
+
 export default defineConfig({
   testDir: "./e2e",
   timeout: 60_000,
@@ -11,7 +15,7 @@ export default defineConfig({
   fullyParallel: false,
   reporter: [["list"]],
   use: {
-    baseURL: "http://localhost:5173",
+    baseURL: WEB_URL,
     trace: "on-first-retry",
     headless: true,
   },
@@ -19,13 +23,13 @@ export default defineConfig({
   webServer: [
     {
       command: "npm --prefix ../backend run start:api",
-      url: "http://localhost:3000/api/projects",
+      url: `${API_URL}/api/projects`,
       reuseExistingServer: true,
       timeout: 60_000,
     },
     {
       command: "npm run dev",
-      url: "http://localhost:5173",
+      url: WEB_URL,
       reuseExistingServer: true,
       timeout: 60_000,
     },

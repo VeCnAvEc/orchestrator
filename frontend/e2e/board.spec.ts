@@ -33,8 +33,13 @@ test("submits a spec and the orchestrator runs it live", async ({ page }) => {
 test("board is reachable from the projects list", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Projects" })).toBeVisible();
-  // At least one project card exists after the first test (or the empty-state shows).
-  const hasCard = await page.getByText(/tasks/).first().isVisible().catch(() => false);
-  const hasEmpty = await page.getByText(/No projects yet/).isVisible().catch(() => false);
-  expect(hasCard || hasEmpty).toBeTruthy();
+
+  // A project card links to its board. Web-first assertions are used deliberately:
+  // the list re-renders on every live WS update, so a one-shot isVisible() would race
+  // with a detached element.
+  const card = page.locator('a[href^="/projects/"]').first();
+  await expect(card).toBeVisible();
+  await card.click();
+  await expect(page).toHaveURL(/\/projects\/[0-9a-f-]+/);
+  await expect(page.getByText("In progress")).toBeVisible(); // the kanban columns
 });

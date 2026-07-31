@@ -6,11 +6,26 @@ import { spawn } from "node:child_process";
  * stage stops the gate and its output becomes the retry feedback.
  */
 
-export interface GateStage {
+/** A stage that runs an external command and passes on exit code 0. */
+export interface CommandStage {
   name: string;
   command: string;
   args: string[];
 }
+
+/**
+ * A stage implemented in-process (e.g. "the agent actually committed its work").
+ * Same contract as a command stage: it either passes or produces the feedback output.
+ */
+export interface CheckStage {
+  name: string;
+  check: (cwd: string) => Promise<{ passed: boolean; output: string }>;
+}
+
+export type GateStage = CommandStage | CheckStage;
+
+const isCheck = (s: GateStage): s is CheckStage =>
+  typeof (s as CheckStage).check === "function";
 
 export interface GateStageResult {
   name: string;
@@ -40,7 +55,7 @@ export function npmStages(): GateStage[] {
 const MAX_OUTPUT = 4000;
 
 function runStage(
-  stage: GateStage,
+  stage: CommandStage,
   cwd: string,
   timeoutMs: number,
 ): Promise<GateStageResult> {
@@ -81,6 +96,28 @@ function runStage(
   });
 }
 
+async function runCheckStage(stage: CheckStage, cwd: string): Promise<GateStageResult> {
+  const start = Date.now();
+  try {
+    const r = await stage.check(cwd);
+    return {
+      name: stage.name,
+      passed: r.passed,
+      exitCode: r.passed ? 0 : 1,
+      durationMs: Date.now() - start,
+      output: r.output.slice(-MAX_OUTPUT),
+    };
+  } catch (e) {
+    return {
+      name: stage.name,
+      passed: false,
+      exitCode: null,
+      durationMs: Date.now() - start,
+      output: `[check error] ${(e as Error).message}`,
+    };
+  }
+}
+
 export interface RunGateOptions {
   cwd: string;
   stages?: GateStage[];
@@ -94,7 +131,9 @@ export async function runGate(opts: RunGateOptions): Promise<GateResult> {
   const results: GateStageResult[] = [];
 
   for (const stage of stages) {
-    const r = await runStage(stage, opts.cwd, timeoutMs);
+    const r = isCheck(stage)
+      ? await runCheckStage(stage, opts.cwd)
+      : await runStage(stage, opts.cwd, timeoutMs);
     results.push(r);
     if (!r.passed) {
       // fail-fast: stop at the first red stage.

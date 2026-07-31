@@ -1,0 +1,185 @@
+import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { ClaudeAgent, RealGate, RealWorktree, planWithAgent } from "../src/api/orchestrator/claude-runner";
+import { ensureProjectRepo, resolveGateStages } from "../src/api/orchestrator/workspace";
+import { executeTask } from "../src/engine/supervisor";
+import { git, listWorktrees, pruneTaskWorktree } from "../src/driver/worktree";
+import { Budgets } from "../src/engine/types";
+
+/**
+ * The REAL execution path — real git worktrees, the real deterministic gate, the real
+ * driver — with the `claude` binary swapped for the fake CLI fixture. Everything a
+ * live run does (isolate → work → commit → gate → merge/destroy) is exercised here
+ * without spending a subscription.
+ */
+
+const FAKE = resolve(__dirname, "fixtures/fake-claude.mjs");
+const HOOK = resolve(__dirname, "../src/driver/deny-hook.mjs");
+const budgets: Budgets = { maxAttempts: 6, maxTurns: 40, maxUsdPerTask: 2, maxMinutesPerRun: 20 };
+
+let workspace: string;
+
+const agentFor = (scenario: string) =>
+  new ClaudeAgent({
+    bin: process.execPath,
+    argvPrefix: [FAKE],
+    model: "sonnet",
+    // The fake binary reads its scenario from the environment it inherits.
+    ...(function setScenario() {
+      process.env.FAKE_SCENARIO = scenario;
+      return {};
+    })(),
+  });
+
+async function run(repoDir: string, scenario: string, taskId: string, priorAttempts = 0) {
+  return executeTask({
+    task: { id: taskId, role: "backend", priorAttempts },
+    prompt: "implement the thing",
+    model: "sonnet",
+    budgets,
+    taskSpentUsd: 0,
+    projectSpentUsd: 0,
+    projectBudgetUsd: 25,
+    ports: {
+      agent: agentFor(scenario),
+      gate: new RealGate("main"),
+      worktree: new RealWorktree(repoDir, "main"),
+    },
+  });
+}
+
+beforeEach(async () => {
+  workspace = await mkdtemp(join(tmpdir(), "bos-ws-"));
+});
+afterEach(async () => {
+  delete process.env.FAKE_SCENARIO;
+  await rm(workspace, { recursive: true, force: true });
+});
+
+describe("real path: worktree → agent → gate → merge", () => {
+  it("bootstraps a target repo with the spec and a base commit", async () => {
+    const repoDir = await ensureProjectRepo(workspace, "p1", "Mini CRM", "build a CRM");
+    expect(existsSync(join(repoDir, ".git"))).toBe(true);
+    expect(await readFile(join(repoDir, "README.md"), "utf8")).toContain("build a CRM");
+    const branch = await git(["rev-parse", "--abbrev-ref", "HEAD"], repoDir);
+    expect(branch.stdout.trim()).toBe("main");
+    // Reusing the same project id does not re-init or clobber the repo.
+    await writeFile(join(repoDir, "keep.txt"), "x", "utf8");
+    await ensureProjectRepo(workspace, "p1", "Mini CRM", "build a CRM");
+    expect(existsSync(join(repoDir, "keep.txt"))).toBe(true);
+  });
+
+  it("merges a committed change into main and leaves no worktree behind", async () => {
+    const repoDir = await ensureProjectRepo(workspace, "p2", "Proj", "spec");
+    const res = await run(repoDir, "code", "task-1");
+
+    expect(res.telemetry.outcome).toBe("ok");
+    expect(res.gate?.passed).toBe(true);
+    expect(res.decision.action).toBe("merge");
+    expect(res.merged).toBe(true);
+    // The work is on main, and git is clean afterwards.
+    expect(existsSync(join(repoDir, "feature.txt"))).toBe(true);
+    expect(await listWorktrees(repoDir)).toHaveLength(1);
+    const log = await git(["log", "--oneline"], repoDir);
+    expect(log.stdout).toContain("fake agent implementation");
+  });
+
+  it("fails the gate when the agent leaves work uncommitted, and destroys the worktree", async () => {
+    const repoDir = await ensureProjectRepo(workspace, "p3", "Proj", "spec");
+    const res = await run(repoDir, "no_commit", "task-2");
+
+    expect(res.gate?.passed).toBe(false);
+    expect(res.gate?.stages[0].name).toBe("committed");
+    expect(res.decision.action).toBe("retry");
+    expect(res.feedback).toMatch(/commit/i);
+    // Nothing merged, no leftovers: main is untouched and the worktree is gone.
+    expect(existsSync(join(repoDir, "feature.txt"))).toBe(false);
+    expect(await listWorktrees(repoDir)).toHaveLength(1);
+  });
+
+  it("runs the repo's own npm stages and fails on a red one", async () => {
+    const repoDir = await ensureProjectRepo(workspace, "p4", "Proj", "spec");
+    await writeFile(
+      join(repoDir, "package.json"),
+      JSON.stringify({ name: "target", private: true, scripts: { test: "node -e \"process.exit(1)\"" } }),
+      "utf8",
+    );
+    await git(["add", "-A"], repoDir);
+    await git(["commit", "-m", "chore: add a failing test script"], repoDir);
+
+    const stages = await resolveGateStages(repoDir, "main");
+    expect(stages.map((s) => s.name)).toEqual(["committed", "test"]);
+
+    const res = await run(repoDir, "code", "task-3");
+    expect(res.gate?.passed).toBe(false);
+    expect(res.gate?.stages.at(-1)?.name).toBe("test");
+    expect(res.feedback).toMatch(/Gate failed at "test"/);
+    expect(res.merged).toBe(false);
+  });
+
+  it("prunes an orphan worktree left by a crashed run (snapshot recovery)", async () => {
+    const repoDir = await ensureProjectRepo(workspace, "p5", "Proj", "spec");
+    const wt = new RealWorktree(repoDir, "main");
+    await wt.create("task-crashed"); // the process "dies" here — nothing tears it down
+    expect(await listWorktrees(repoDir)).toHaveLength(2);
+
+    await pruneTaskWorktree(repoDir, "task-crashed");
+    expect(await listWorktrees(repoDir)).toHaveLength(1);
+    const branches = await git(["branch", "--list", "task/task-crashed"], repoDir);
+    expect(branches.stdout.trim()).toBe("");
+  });
+
+  it("plans a spec into a validated DAG through the planner agent", async () => {
+    const repoDir = await ensureProjectRepo(workspace, "p6", "Proj", "spec");
+    process.env.FAKE_SCENARIO = "plan";
+    const res = await planWithAgent({
+      spec: "build an API and a UI",
+      repoDir,
+      bin: process.execPath,
+      argvPrefix: [FAKE],
+    });
+    expect(res.plan.tasks.map((t) => t.key)).toEqual(["api", "ui"]);
+    expect(res.plan.tasks[1].deps).toEqual(["api"]);
+    expect(res.costUsd).toBeGreaterThan(0);
+  });
+});
+
+/** The denylist is enforced by a PreToolUse hook, so it is tested as the CLI runs it. */
+function runHook(payload: unknown): Promise<{ code: number | null; stderr: string }> {
+  return new Promise((resolvePromise) => {
+    const child = spawn(process.execPath, [HOOK], { windowsHide: true });
+    let stderr = "";
+    child.stderr.on("data", (c: Buffer) => (stderr += c.toString("utf8")));
+    child.on("close", (code) => resolvePromise({ code, stderr }));
+    child.stdin.write(JSON.stringify(payload));
+    child.stdin.end();
+  });
+}
+
+describe("denylist hook (PreToolUse)", () => {
+  it("blocks a denylisted command with an explanation", async () => {
+    const r = await runHook({ tool_name: "Bash", tool_input: { command: "git push origin main" } });
+    expect(r.code).toBe(2); // exit 2 = block the tool call, feed stderr back to the agent
+    expect(r.stderr).toMatch(/denylist/i);
+  });
+
+  it("blocks a destructive rm even when it is buried in a compound command", async () => {
+    const r = await runHook({ tool_name: "Bash", tool_input: { command: "cd /tmp && rm -rf / --no-preserve-root" } });
+    expect(r.code).toBe(2);
+  });
+
+  it("allows an ordinary build command", async () => {
+    const r = await runHook({ tool_name: "Bash", tool_input: { command: "npm run test" } });
+    expect(r.code).toBe(0);
+    expect(r.stderr).toBe("");
+  });
+
+  it("ignores non-Bash payloads instead of blocking them", async () => {
+    const r = await runHook({ tool_name: "Read", tool_input: { file_path: "/etc/hosts" } });
+    expect(r.code).toBe(0);
+  });
+});

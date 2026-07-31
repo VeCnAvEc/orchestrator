@@ -84,7 +84,8 @@ describe("executeTask", () => {
     expect(res.decision.action).toBe("merge");
     expect(res.merged).toBe(true);
     expect(wt.merged).toEqual(["t1"]);
-    expect(wt.destroyed).toEqual([]);
+    // The worktree is torn down after the merge too — the work lives in the merge commit.
+    expect(wt.destroyed).toEqual(["t1"]);
     expect(res.feedback).toBe("");
     expect(res.attempt).toBe(1);
   });
