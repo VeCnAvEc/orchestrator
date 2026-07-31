@@ -190,3 +190,47 @@ describe("orchestrator (sim runner, in-memory store)", () => {
     expect(blocked?.feedback).toMatch(/Blocked/);
   });
 });
+
+describe("stop / resume", () => {
+  it("stops a running project, parks its work, and resumes it to completion", async () => {
+    // A slow simulation so the project is still running when we stop it.
+    const { store, svc } = await boot(testConfig({ simDelayMs: 300, agentConcurrency: 1 }));
+    const { projectId } = await svc.intake("CRM", "spec", 25);
+
+    // Wait until the first task is actually running.
+    for (let i = 0; i < 200; i++) {
+      const tasks = await store.listTasks(projectId);
+      if (tasks.some((t) => t.status === TaskStatus.Running)) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+
+    await svc.stop(projectId);
+    expect((await store.getProject(projectId))?.status).toBe(ProjectStatus.Paused);
+
+    // Nothing new is dispatched while stopped: after the in-flight attempt lands,
+    // the board stops moving.
+    await new Promise((r) => setTimeout(r, 800));
+    const parked = await store.listTasks(projectId);
+    expect(parked.some((t) => t.status === TaskStatus.Queued)).toBe(false);
+    const doneWhileStopped = parked.filter((t) => t.status === TaskStatus.Done).length;
+    await new Promise((r) => setTimeout(r, 500));
+    expect((await store.listTasks(projectId)).filter((t) => t.status === TaskStatus.Done).length).toBe(
+      doneWhileStopped,
+    );
+
+    await svc.resume(projectId);
+    const project = await settled(store, projectId, 40_000);
+    await svc.onModuleDestroy();
+    expect(project.status).toBe(ProjectStatus.Done);
+    expect(project.doneCount).toBeGreaterThan(doneWhileStopped);
+  }, 60_000);
+
+  it("resuming a finished project does nothing", async () => {
+    const { store, svc } = await boot();
+    const { projectId } = await svc.intake("CRM", "spec", 25);
+    await settled(store, projectId);
+    await svc.resume(projectId);
+    expect((await store.getProject(projectId))?.status).toBe(ProjectStatus.Done);
+    await svc.onModuleDestroy();
+  });
+});

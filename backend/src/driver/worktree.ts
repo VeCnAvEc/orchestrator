@@ -42,6 +42,8 @@ export interface Worktree {
   branch: string;
   path: string;
   base: string;
+  /** True when this worktree continues a branch an earlier attempt left behind. */
+  resumed?: boolean;
 }
 
 /**
@@ -56,10 +58,17 @@ export async function createWorktree(
   const branch = `task/${taskId}`;
   const parent = await mkdtemp(join(tmpdir(), "bos-wt-"));
   const path = join(parent, taskId);
-  // Remove a stale branch of the same name (idempotent re-runs after a crash).
-  await git(["branch", "-D", branch], repoDir);
+
+  // A branch left behind by a run that was cut off mid-work (turn limit, timeout,
+  // stop) is RESUMED — its commits are the previous attempt's progress. Attempts that
+  // were rejected on their merits delete their branch, so there is nothing to resume.
+  const existing = await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], repoDir);
+  if (existing.code === 0) {
+    await gitOrThrow(["worktree", "add", path, branch], repoDir);
+    return { taskId, branch, path, base, resumed: true };
+  }
   await gitOrThrow(["worktree", "add", "-b", branch, path, base], repoDir);
-  return { taskId, branch, path, base };
+  return { taskId, branch, path, base, resumed: false };
 }
 
 /** Merge a passing worktree branch back into base (no-ff, so history shows the task). */
@@ -69,6 +78,17 @@ export async function mergeWorktree(repoDir: string, wt: Worktree): Promise<void
     ["merge", "--no-ff", "-m", `task ${wt.taskId}`, wt.branch],
     repoDir,
   );
+}
+
+/**
+ * Put a worktree away but KEEP its branch: used when a run was cut off rather than
+ * rejected (turn cap, timeout, an operator stopping the project). The next attempt
+ * picks the branch back up instead of redoing the work — and paying for it again.
+ */
+export async function discardWorktree(repoDir: string, wt: Worktree): Promise<void> {
+  await git(["worktree", "remove", "--force", wt.path], repoDir);
+  await git(["worktree", "prune"], repoDir);
+  await rm(wt.path, { recursive: true, force: true }).catch(() => undefined);
 }
 
 /** Tear down a worktree + its branch. Safe to call on a partially-created one. */

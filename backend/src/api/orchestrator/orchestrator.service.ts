@@ -1,7 +1,7 @@
 import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { ProjectStatus, RunStatus, TaskStatus } from "../../entities/enums";
+import { AgentRole, ProjectStatus, RunStatus, TaskStatus } from "../../entities/enums";
 import { toMicroUsd } from "../../driver/stream-parser";
 import { RunUsage, StreamEvent } from "../../driver/types";
 import { git, pruneTaskWorktree, Worktree } from "../../driver/worktree";
@@ -29,6 +29,7 @@ import {
   AdoptedRepo,
   adoptRepo,
   archiveChange,
+  branchSummary,
   changePath,
   changeSlug,
   commitChangeProposal,
@@ -62,6 +63,8 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
   private readonly inflight = new Set<string>();
   /** Per-run secret scrubber, built from the credentials that run was granted. */
   private readonly redactors = new Map<string, Redactor>();
+  /** Live agent runs, so an operator stopping a project can actually kill them. */
+  private readonly running = new Map<string, AbortController>(); // taskId -> controller
 
   constructor(
     @Inject(STORE) private readonly store: IStore,
@@ -161,7 +164,19 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     await this.store.patchProject(project.id, { planMode: mode });
 
     this.log.log(`planning ${project.id} (${mode}) with the planner agent — repo ${target.repoDir}`);
-    const res = await planWithAgent({ spec: project.spec, repoDir: target.repoDir, mode, constitution, repoSummary });
+    // The planner is told what one task may cost, so it splits work that cannot fit.
+    const taskBudgets = roleProfile(AgentRole.Backend, {
+      budgets: this.config.budgets,
+      defaultModel: this.config.defaultModel,
+    }).budgets;
+    const res = await planWithAgent({
+      spec: project.spec,
+      repoDir: target.repoDir,
+      mode,
+      constitution,
+      repoSummary,
+      budgets: { maxTurns: taskBudgets.maxTurns, maxUsdPerTask: taskBudgets.maxUsdPerTask },
+    });
     this.log.log(
       `planner produced ${res.plan.tasks.length} tasks ($${res.costUsd.toFixed(4)}, ${res.tokensIn}/${res.tokensOut} tokens)`,
     );
@@ -215,6 +230,50 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     this.log.log(`adopted repo ${adopted.repoDir} (base ${adopted.base}, ${adopted.brownfield ? "brownfield" : "empty"})`);
   }
 
+  /**
+   * Stop a project: no further dispatch, kill whatever is running now, and put its
+   * queued work back to `planned` so `resume` can pick it up. An agent killed this way
+   * keeps its committed work on the task branch — resuming continues from there rather
+   * than paying for the same work twice.
+   */
+  async stop(projectId: string): Promise<{ stopped: number }> {
+    const project = await this.store.getProject(projectId);
+    if (!project) throw new Error(`project ${projectId} not found`);
+    await this.store.patchProject(projectId, { status: ProjectStatus.Paused });
+
+    const tasks = await this.store.listTasks(projectId);
+    let stopped = 0;
+    for (const task of tasks) {
+      const controller = this.running.get(task.id);
+      if (controller) {
+        controller.abort();
+        stopped++;
+      }
+      this.inflight.delete(task.id);
+      if (task.status === TaskStatus.Queued) {
+        await this.store.patchTask(task.id, { status: TaskStatus.Planned });
+      }
+    }
+    this.log.log(`project ${projectId} stopped (${stopped} run(s) killed)`);
+    return { stopped };
+  }
+
+  /** Resume a stopped project: schedule whatever is ready again. */
+  async resume(projectId: string): Promise<void> {
+    const project = await this.store.getProject(projectId);
+    if (!project) throw new Error(`project ${projectId} not found`);
+    if (project.status === ProjectStatus.Done || project.status === ProjectStatus.Failed) return;
+    await this.store.patchProject(projectId, { status: ProjectStatus.Running });
+    await this.dispatchReady(projectId);
+    this.log.log(`project ${projectId} resumed`);
+  }
+
+  /** A stopped project neither dispatches nor starts an attempt. */
+  private async isStopped(projectId: string): Promise<boolean> {
+    const project = await this.store.getProject(projectId);
+    return project?.status === ProjectStatus.Paused;
+  }
+
   // ── scheduling ────────────────────────────────────────────
 
   private toDag(tasks: TaskView[]): DagTask[] {
@@ -223,6 +282,7 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
 
   /** Queue every task whose dependencies are satisfied and that isn't already running. */
   private async dispatchReady(projectId: string): Promise<void> {
+    if (await this.isStopped(projectId)) return;
     const tasks = await this.store.listTasks(projectId);
     for (const ready of readyTasks(this.toDag(tasks))) {
       if (this.inflight.has(ready.id)) continue;
@@ -291,6 +351,13 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       return {};
     }
 
+    if (project.status === ProjectStatus.Paused) {
+      // Stopped between being queued and being picked up.
+      this.inflight.delete(taskId);
+      await this.store.patchTask(taskId, { status: TaskStatus.Planned });
+      return {};
+    }
+
     // Budget check before dispatch (the same cap is re-checked after the run).
     const before = await this.store.addSpend(project.id, 0);
     if (before.exhausted) {
@@ -334,8 +401,10 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     let res: Awaited<ReturnType<typeof executeTask>>;
     let worktree: RecordingWorktree | null = null;
     let credentials: MaterializedCredentials | undefined;
+    const abort = new AbortController();
+    this.running.set(taskId, abort);
     try {
-      const ports = await this.portsFor(project, task, run.id, attempt);
+      const ports = await this.portsFor(project, task, run.id, attempt, abort.signal);
       worktree = ports.worktree instanceof RecordingWorktree ? ports.worktree : null;
       credentials = ports.credentials;
       // Everything this run persists goes through the redactor: transcript, gate
@@ -359,6 +428,7 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     } catch (e) {
       return this.handleAttemptError(task, run.id, attempt, budgets, before, e as Error);
     } finally {
+      this.running.delete(taskId);
       await credentials?.cleanup();
     }
 
@@ -415,6 +485,17 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       return {};
     }
     if (res.decision.action === "retry" && !spend.exhausted) {
+      if (await this.isStopped(project.id)) {
+        // Killed by an operator: park the task, keep the telemetry and the branch.
+        this.inflight.delete(taskId);
+        await this.store.patchTask(taskId, {
+          status: TaskStatus.Planned,
+          attempts: attempt,
+          feedback: `[stopped] the project was stopped mid-run.\n\n${res.feedback}`,
+          ...totals,
+        });
+        return {};
+      }
       await this.store.patchTask(taskId, {
         status: TaskStatus.Queued,
         attempts: attempt,
@@ -427,9 +508,23 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       return { requeueDelayMs: delay };
     }
 
-    const feedback = spend.exhausted
+    let feedback = spend.exhausted
       ? `${res.feedback}\n\n[stopped] project budget exhausted ($${(spend.spentMicroUsd / 1e6).toFixed(4)} ≥ $${(spend.budgetMicroUsd / 1e6).toFixed(2)}).`
       : res.feedback;
+
+    // Stopped by a cap rather than judged wrong: the branch was kept, so say exactly
+    // what landed on it, where the run stopped, and how to pick it back up.
+    if (res.preserved) {
+      const handover = await this.handoverReport(project, task, res, attempt, totals.costMicroUsd);
+      feedback = `${feedback}\n\n${handover}`;
+      await this.store.appendEvent(run.id, "stopped", {
+        reason: res.decision.reason,
+        branch: res.branch,
+        attempt,
+        spentUsd: totals.costMicroUsd / 1e6,
+      });
+    }
+
     await this.finishTask(task, TaskStatus.Failed, attempt, { feedback, ...totals });
     return {};
   }
@@ -492,6 +587,74 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     await this.afterTerminal(task.projectId);
   }
 
+  /**
+   * A human-readable handover for work that was stopped rather than rejected: what the
+   * agent actually landed (commits + files, read from the preserved branch), how far it
+   * got, and how to continue — by hand or by raising the cap and resuming.
+   */
+  private async handoverReport(
+    project: ProjectView,
+    task: TaskView,
+    res: Awaited<ReturnType<typeof executeTask>>,
+    attempt: number,
+    spentMicroUsd: number,
+  ): Promise<string> {
+    const lines: string[] = ["## Stopped — the work is kept, not thrown away", ""];
+    lines.push(`Reason: ${res.decision.reason}`);
+    lines.push(
+      `Progress: attempt ${attempt}, run ended \`${res.telemetry.outcome}\`` +
+        `${res.telemetry.terminalReason ? ` (${res.telemetry.terminalReason})` : ""}, ` +
+        `${res.telemetry.numTurns} turns, $${(spentMicroUsd / 1e6).toFixed(4)} spent on this task.`,
+    );
+
+    if (project.repoDir && res.branch) {
+      const base = project.baseBranch ?? "main";
+      const summary = await branchSummary(project.repoDir, base, res.branch).catch(() => null);
+      if (summary?.commits.length) {
+        lines.push("", `### What landed on \`${res.branch}\` (${summary.commits.length} commit(s))`, "");
+        for (const c of summary.commits.slice(0, 20)) lines.push(`- ${c.sha} ${c.subject}`);
+        if (summary.files.length) {
+          lines.push("", `Files touched: ${summary.files.slice(0, 30).join(", ")}`);
+        }
+      } else {
+        lines.push("", `The branch \`${res.branch}\` was kept but has no commits — the agent never committed.`);
+      }
+    }
+
+    if (res.gate) {
+      lines.push(
+        "",
+        "### Gate at the point it stopped",
+        "",
+        res.gate.stages.map((st) => `- ${st.name}: ${st.passed ? "green" : "RED"}`).join("\n"),
+      );
+      const red = res.gate.stages.find((st) => !st.passed);
+      if (red?.output) lines.push("", "```", red.output.slice(0, 800), "```");
+    } else {
+      lines.push("", "The gate never ran — the run did not finish cleanly.");
+    }
+
+    if (res.telemetry.resultText) {
+      lines.push("", "### The agent's last word", "", res.telemetry.resultText.slice(0, 800));
+    }
+
+    lines.push(
+      "",
+      "### Still to do",
+      "",
+      task.acceptance || "(no acceptance criteria were given for this task)",
+      "",
+      "### How to continue",
+      "",
+      project.repoDir && res.branch
+        ? `Inspect it: \`git -C ${JSON.stringify(project.repoDir)} log ${project.baseBranch ?? "main"}..${res.branch}\`. ` +
+          "Raise the cap (MAX_USD_PER_TASK / the role's `power` in agents/manifest.json, or the project budget) " +
+          "and press Resume — the next attempt continues on this branch instead of redoing the work."
+        : "Raise the cap and press Resume; the next attempt continues where this one stopped.",
+    );
+    return lines.join("\n");
+  }
+
   /** Fail whatever a failed dependency blocked, dispatch what became ready, settle. */
   private async afterTerminal(projectId: string): Promise<void> {
     let tasks = await this.store.listTasks(projectId);
@@ -514,7 +677,7 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
 
     tasks = await this.store.listTasks(projectId);
     const settled = tasks.every((t) => t.status === TaskStatus.Done || t.status === TaskStatus.Failed);
-    if (!settled || tasks.length === 0) return;
+    if (!settled || tasks.length === 0 || (await this.isStopped(projectId))) return;
     const done = tasks.filter((t) => t.status === TaskStatus.Done).length;
     const project = await this.store.patchProject(projectId, {
       status: done === 0 ? ProjectStatus.Failed : ProjectStatus.Done,
@@ -541,6 +704,7 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     task: TaskView,
     runId: string,
     attempt: number,
+    signal?: AbortSignal,
   ): Promise<{
     agent: AgentPort;
     gate: GatePort;
@@ -571,6 +735,7 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
         credentials,
         agent: new ClaudeAgent({
           env: credentials.env,
+          signal,
           model: profile.model,
           // The constitution binds every role: it rides in the system prompt, not in
           // the task text an agent might skim past.

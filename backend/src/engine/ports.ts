@@ -27,5 +27,12 @@ export interface GatePort {
 export interface WorktreePort {
   create(taskId: string): Promise<Worktree>;
   merge(wt: Worktree): Promise<void>;
+  /** Throw the attempt away, branch included (the work was rejected on its merits). */
   destroy(wt: Worktree): Promise<void>;
+  /**
+   * Put the attempt away but keep its branch, so the next attempt resumes it. Used when
+   * a run was cut off (turn cap, timeout, stop) rather than judged wrong. Optional:
+   * an adapter without a notion of branches (the simulation) just destroys.
+   */
+  discard?(wt: Worktree): Promise<void>;
 }

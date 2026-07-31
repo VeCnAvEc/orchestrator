@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ClaudeAgent, RealGate, RealWorktree, planWithAgent } from "../src/api/orchestrator/claude-runner";
-import { ensureProjectRepo, resolveGateStages } from "../src/api/orchestrator/workspace";
+import { branchSummary, ensureProjectRepo, resolveGateStages } from "../src/api/orchestrator/workspace";
 import { executeTask } from "../src/engine/supervisor";
 import { git, listWorktrees, pruneTaskWorktree } from "../src/driver/worktree";
 import { Budgets } from "../src/engine/types";
@@ -119,6 +119,71 @@ describe("real path: worktree → agent → gate → merge", () => {
     expect(res.gate?.stages.at(-1)?.name).toBe("test");
     expect(res.feedback).toMatch(/Gate failed at "test"/);
     expect(res.merged).toBe(false);
+  });
+
+  it("keeps the branch of a run that was cut off, and the next attempt resumes it", async () => {
+    const repoDir = await ensureProjectRepo(workspace, "p7", "Proj", "spec");
+
+    // Attempt 1: the agent commits half the work and hits the turn limit.
+    const first = await run(repoDir, "cut_off", "task-resume");
+    expect(first.telemetry.outcome).toBe("incomplete");
+    expect(first.merged).toBe(false);
+    expect(first.decision.action).toBe("retry");
+    expect(first.feedback).toMatch(/cut off/i);
+    expect(first.feedback).toMatch(/continue from there/i);
+
+    // The checkout is gone, but the branch (and its commit) survived.
+    expect(await listWorktrees(repoDir)).toHaveLength(1);
+    const branches = await git(["branch", "--list", "task/task-resume"], repoDir);
+    expect(branches.stdout.trim()).not.toBe("");
+    const log = await git(["log", "--oneline", "task/task-resume"], repoDir);
+    expect(log.stdout).toContain("wip: first half");
+
+    // Attempt 2 continues on that branch instead of starting over.
+    const wt = new RealWorktree(repoDir, "main");
+    const resumed = await wt.create("task-resume");
+    expect(resumed.resumed).toBe(true);
+    expect(existsSync(join(resumed.path, "step1.txt"))).toBe(true);
+    await wt.destroy(resumed);
+  });
+
+  it("keeps the work when the money cap stops the task, not just the turn cap", async () => {
+    const repoDir = await ensureProjectRepo(workspace, "p9", "Proj", "spec");
+    // The task has already spent its allowance, so this attempt ends on the cap.
+    const res = await executeTask({
+      task: { id: "task-broke", role: "backend", priorAttempts: 1 },
+      prompt: "implement the thing",
+      model: "sonnet",
+      budgets: { ...budgets, maxUsdPerTask: 0.01 },
+      taskSpentUsd: 0.02,
+      projectSpentUsd: 0.02,
+      projectBudgetUsd: 25,
+      ports: {
+        agent: agentFor("code"),
+        gate: new RealGate("main"),
+        worktree: new RealWorktree(repoDir, "main"),
+      },
+    });
+
+    expect(res.decision.action).toBe("fail");
+    expect(res.decision.budgetStop).toBe(true);
+    expect(res.preserved).toBe(true);
+    // The agent's commit is still there to hand over (or to resume from).
+    const log = await git(["log", "--oneline", "task/task-broke"], repoDir);
+    expect(log.stdout).toContain("fake agent implementation");
+    const summary = await branchSummary(repoDir, "main", "task/task-broke");
+    expect(summary.commits).toHaveLength(1);
+    expect(summary.files).toContain("feature.txt");
+    // Nothing merged: main is untouched.
+    expect(existsSync(join(repoDir, "feature.txt"))).toBe(false);
+  });
+
+  it("throws the branch away when the attempt was rejected on its merits", async () => {
+    const repoDir = await ensureProjectRepo(workspace, "p8", "Proj", "spec");
+    const res = await run(repoDir, "no_commit", "task-rejected"); // red gate
+    expect(res.gate?.passed).toBe(false);
+    const branches = await git(["branch", "--list", "task/task-rejected"], repoDir);
+    expect(branches.stdout.trim()).toBe("");
   });
 
   it("prunes an orphan worktree left by a crashed run (snapshot recovery)", async () => {

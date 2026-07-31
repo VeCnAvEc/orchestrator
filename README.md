@@ -100,6 +100,10 @@ workspace/               git repos the orchestrator builds INTO (gitignored)
      and the task is requeued with that feedback in its next prompt.
 6. **Retry / escalate** — exponential backoff up to `MAX_ATTEMPTS`. On exhaustion →
    `Task = failed` with the accumulated feedback preserved for a human.
+   A run that was **cut off** (turn cap, timeout, an operator pressing Stop) or stopped
+   by a **money cap** is not the same as a run judged wrong: its branch is kept, the next
+   attempt resumes from those commits, and the task carries a handover report saying what
+   landed, where it stopped and how to continue. Only work the gate rejected is thrown away.
 7. **Blocked work is surfaced, not hung** — a task whose dependency failed is marked
    failed with "Blocked: a prerequisite task failed" instead of waiting forever.
 8. **Progress** — `project.progress = done / total`; cost and tokens roll up live.
@@ -173,6 +177,23 @@ stored through the board's **Credentials** page and handled as follows:
 `git push` stays blocked by the denylist until a human turns on **allow push** for a
 specific project; that lifts the ban for that project only, and only for pushing.
 
+## Stopping, resuming, and not losing work
+
+- **Stop** on the project page halts dispatch and kills the agents running right now.
+  Whatever they committed stays on their task branches.
+- **Resume** picks the project back up; a task whose branch survived continues from it
+  instead of redoing (and re-paying for) the same work.
+- A task stopped by a cap ends with a **handover report** in its feedback: the commits
+  that landed and the files they touch, the gate state at that moment, the agent's last
+  message, what the acceptance criteria still ask for, and the exact `git log` command to
+  inspect the branch.
+
+Sizing matters here. Caps live in `agents/manifest.json` (`power.maxTurns`,
+`power.maxUsdPerTask` per role) and in `.env` (`MAX_TURNS`, `MAX_USD_PER_TASK`), and the
+**planner is told what they are** so it splits work that cannot fit. The defaults are set
+for real scaffolding work (80 turns / $4 per task for backend and frontend); lower them
+if you want a tighter leash.
+
 ## Reliability (prod, not demo-ware)
 
 - **Telemetry** — every run persists its transcript (stream-json events), gate results,
@@ -229,7 +250,7 @@ cd frontend && npm i && npm run dev
 Checks:
 
 ```bash
-cd backend  && npm run typecheck && npm run lint && npm test   # 153 tests
+cd backend  && npm run typecheck && npm run lint && npm test   # 158 tests
 cd frontend && npm run build && npx playwright test            # 2 e2e specs
 ```
 

@@ -4,6 +4,7 @@ import { StreamEvent } from "../../driver/types";
 import {
   createWorktree,
   destroyWorktree,
+  discardWorktree,
   mergeWorktree,
   Worktree,
 } from "../../driver/worktree";
@@ -61,6 +62,8 @@ export interface ClaudeAgentOptions {
   denylist?: boolean;
   /** Extra environment for the agent process — granted credentials live here. */
   env?: NodeJS.ProcessEnv;
+  /** Cancellation — an operator stopping the project kills the agent through this. */
+  signal?: AbortSignal;
 }
 
 /** AgentPort backed by the claude CLI driver. */
@@ -85,6 +88,7 @@ export class ClaudeAgent implements AgentPort {
       permissionMode: this.opts.permissionMode ?? "bypassPermissions",
       extraArgs,
       env: this.opts.env,
+      signal: this.opts.signal,
       onEvent: this.opts.onEvent,
     });
   }
@@ -129,6 +133,10 @@ export class RealWorktree implements WorktreePort {
   destroy(wt: Worktree): Promise<void> {
     return withRepoLock(this.repoDir, () => destroyWorktree(this.repoDir, wt));
   }
+  /** Keep the branch: the attempt was cut off, not rejected. */
+  discard(wt: Worktree): Promise<void> {
+    return withRepoLock(this.repoDir, () => discardWorktree(this.repoDir, wt));
+  }
 }
 
 export interface PlanRunResult {
@@ -153,6 +161,8 @@ export async function planWithAgent(args: {
   constitution?: string;
   /** What the existing repo looks like (delta planning). */
   repoSummary?: string;
+  /** Caps one task runs under, so the planner sizes tasks to fit them. */
+  budgets?: { maxTurns: number; maxUsdPerTask: number };
   maxMinutes?: number;
   bin?: string;
   argvPrefix?: string[];
@@ -178,6 +188,7 @@ export async function planWithAgent(args: {
     mode: args.mode,
     constitution: args.constitution,
     repoSummary: args.repoSummary,
+    budgets: args.budgets,
   });
   const res = await agent.run({
     cwd: args.repoDir,

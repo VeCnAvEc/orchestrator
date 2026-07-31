@@ -43,6 +43,8 @@ export interface ExecuteResult {
   /** The attempt number this run represents (1-based). */
   attempt: number;
   branch: string | null;
+  /** True when the branch was kept (cut off or stopped by a budget) — work survives. */
+  preserved: boolean;
   /** The feedback to store for the next attempt / for a human (empty on merge). */
   feedback: string;
 }
@@ -85,14 +87,22 @@ export async function executeTask(input: ExecuteTaskInput): Promise<ExecuteResul
       await input.ports.worktree.merge(wt);
       merged = true;
     }
-    // Either way the worktree is disposable afterwards: merged work lives in the merge
-    // commit on base, rejected work is thrown away. Leaving it would leak a checkout
-    // (and a branch) per attempt for the life of the daemon.
-    await input.ports.worktree.destroy(wt);
 
-    const feedback = merged
-      ? ""
-      : buildFeedback(decision, gate, telemetry);
+    // The checkout always goes away — leaving it would leak one per attempt. What
+    // happens to the BRANCH depends on why the attempt ended:
+    //  - merged            → the work is on base; the branch has served its purpose.
+    //  - judged wrong      → destroy it, the next attempt starts clean with feedback.
+    //  - cut off mid-work  → KEEP it (turn cap, timeout, an operator stop). The agent's
+    //    commits are real progress; throwing them away means the retry redoes the same
+    //    work, hits the same cap, and burns the task's budget without ever being gated.
+    const cutOff = !merged && telemetry.outcome === "incomplete";
+    // A money cap is also not a judgement on the work: keep the branch so raising the
+    // cap (or a human finishing it by hand) does not start from zero.
+    const preserve = cutOff || (!merged && decision.budgetStop === true);
+    if (preserve && input.ports.worktree.discard) await input.ports.worktree.discard(wt);
+    else await input.ports.worktree.destroy(wt);
+
+    const feedback = merged ? "" : buildFeedback(decision, gate, telemetry, cutOff);
 
     return {
       telemetry,
@@ -101,6 +111,7 @@ export async function executeTask(input: ExecuteTaskInput): Promise<ExecuteResul
       merged,
       attempt,
       branch: wt.branch,
+      preserved: preserve,
       feedback,
     };
   } catch (err) {
@@ -115,8 +126,17 @@ function buildFeedback(
   decision: PolicyDecision,
   gate: GateResult | null,
   telemetry: RunTelemetry,
+  cutOff = false,
 ): string {
   const parts = [`[${decision.action}] ${decision.reason}`];
+  if (cutOff) {
+    parts.push(
+      "Your previous attempt was cut off before it finished " +
+        `(${telemetry.terminalReason ?? "turn or time limit"}). Whatever you committed is ` +
+        "already on this branch — check `git log` and continue from there instead of starting over. " +
+        "Commit as you go, in small steps, so progress survives the next cut-off.",
+    );
+  }
   if (gate && !gate.passed) parts.push(gate.feedback);
   if (telemetry.resultText && telemetry.outcome !== "ok") {
     parts.push(`agent said: ${telemetry.resultText.slice(0, 500)}`);

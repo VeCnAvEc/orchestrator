@@ -175,6 +175,22 @@ switch (scenario) {
     finish(0);
     break;
 
+  // Commits partial work and is then cut off at the turn limit — the case that used to
+  // throw the work away and make the retry redo (and re-pay for) all of it.
+  case "cut_off":
+    await writeFile("step1.txt", "partial work\n");
+    await git(["add", "-A"]);
+    await git(["commit", "-m", "wip: first half"]);
+    out({
+      ...resultBase,
+      subtype: "error_max_turns",
+      is_error: true,
+      terminal_reason: "max_turns",
+      result: "ran out of turns halfway",
+    });
+    finish(0);
+    break;
+
   default:
     finish(0);
 }

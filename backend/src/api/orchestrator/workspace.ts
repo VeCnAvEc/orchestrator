@@ -235,6 +235,32 @@ export async function archiveChange(repoDir: string, slug: string, outcome: stri
   }
 }
 
+export interface BranchSummary {
+  commits: Array<{ sha: string; subject: string }>;
+  files: string[];
+  branch: string;
+}
+
+/**
+ * What a preserved branch actually contains: the commits an attempt managed to land and
+ * the files they touch. This is the factual half of the handover report a human reads
+ * when a task is stopped by a budget — "here is what was done, here is where it stopped".
+ */
+export async function branchSummary(repoDir: string, base: string, branch: string): Promise<BranchSummary> {
+  const log = await git(["log", "--format=%h%x09%s", `${base}..${branch}`], repoDir);
+  const commits = log.stdout
+    .trim()
+    .split(/\r?\n/)
+    .filter(Boolean)
+    .map((line) => {
+      const [sha, ...rest] = line.split("\t");
+      return { sha, subject: rest.join("\t") };
+    });
+  const diff = await git(["diff", "--name-only", `${base}...${branch}`], repoDir);
+  const files = diff.stdout.trim().split(/\r?\n/).filter(Boolean);
+  return { commits, files, branch };
+}
+
 /** URL/path-safe slug for a change directory. */
 export function changeSlug(name: string, projectId: string): string {
   const base = name

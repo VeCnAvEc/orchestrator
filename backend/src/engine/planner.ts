@@ -21,6 +21,8 @@ export function buildPlannerPrompt(args: {
   constitution?: string;
   /** A short description of the existing repo (tree/stack), for delta planning. */
   repoSummary?: string;
+  /** The caps one task runs under — a task that cannot fit them must be split. */
+  budgets?: { maxTurns: number; maxUsdPerTask: number };
 }): string {
   const delta = args.mode === "delta";
   const skills = args.skills.length
@@ -39,6 +41,17 @@ export function buildPlannerPrompt(args: {
     "Rules: keys are unique and stable; deps reference existing keys only; no cycles;",
     "prefer many small atomic tasks; split backend/frontend into separate tasks with a dependency.",
   ];
+  if (args.budgets) {
+    rules.push(
+      "",
+      `BUDGET PER TASK — hard limits, not guidance: about ${args.budgets.maxTurns} agent turns and ` +
+        `$${args.budgets.maxUsdPerTask.toFixed(2)}. A task that cannot finish inside them is cut off ` +
+        "mid-work and eventually fails, taking everything that depends on it with it.",
+      "So: never plan 'scaffold the whole app' or 'set up the project' as one task. Split setup into",
+      "steps that each land something checkable — dependencies+config, then one module, then its tests —",
+      "and make the later ones depend on the earlier ones.",
+    );
+  }
   if (delta) {
     rules.push(
       "",

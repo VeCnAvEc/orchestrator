@@ -25,6 +25,12 @@ export interface PolicyDecision {
   reason: string;
   /** For retry: backoff before requeue. */
   delayMs: number;
+  /**
+   * True when the task was stopped by a money cap rather than judged wrong. The work
+   * done so far is kept (branch preserved) and reported, because raising the cap and
+   * continuing must not mean paying for the same work twice.
+   */
+  budgetStop?: boolean;
 }
 
 const BASE_BACKOFF_MS = 2000;
@@ -49,10 +55,20 @@ export function decide(input: PolicyInput): PolicyDecision {
 
   // 1. Hard budget stops — these override everything (cost is non-negotiable).
   if (taskSpentUsd >= budgets.maxUsdPerTask) {
-    return { action: "fail", reason: `task budget exhausted ($${taskSpentUsd.toFixed(4)} ≥ $${budgets.maxUsdPerTask})`, delayMs: 0 };
+    return {
+      action: "fail",
+      reason: `task budget exhausted ($${taskSpentUsd.toFixed(4)} ≥ $${budgets.maxUsdPerTask})`,
+      delayMs: 0,
+      budgetStop: true,
+    };
   }
   if (projectBudgetUsd > 0 && projectSpentUsd >= projectBudgetUsd) {
-    return { action: "fail", reason: `project budget exhausted ($${projectSpentUsd.toFixed(4)} ≥ $${projectBudgetUsd})`, delayMs: 0 };
+    return {
+      action: "fail",
+      reason: `project budget exhausted ($${projectSpentUsd.toFixed(4)} ≥ $${projectBudgetUsd})`,
+      delayMs: 0,
+      budgetStop: true,
+    };
   }
 
   // 2. Fatal provider/auth error — never retry blindly; a human should look.

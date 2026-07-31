@@ -70,6 +70,22 @@ export class ProjectsController {
     });
   }
 
+  /** Stop the project: no new dispatch, and whatever is running right now is killed. */
+  @Post(":id/stop")
+  async stop(@Param("id") id: string) {
+    if (!(await this.store.getProject(id))) throw new NotFoundException(`project ${id} not found`);
+    const { stopped } = await this.orchestrator.stop(id);
+    return { ...(await this.store.getProject(id)), stoppedRuns: stopped };
+  }
+
+  /** Resume a stopped project — cut-off tasks continue from the branch they left. */
+  @Post(":id/resume")
+  async resume(@Param("id") id: string) {
+    if (!(await this.store.getProject(id))) throw new NotFoundException(`project ${id} not found`);
+    await this.orchestrator.resume(id);
+    return this.store.getProject(id);
+  }
+
   @Get(":id/tasks")
   async tasks(@Param("id") id: string) {
     if (!(await this.store.getProject(id))) throw new NotFoundException(`project ${id} not found`);

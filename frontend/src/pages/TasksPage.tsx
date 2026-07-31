@@ -15,6 +15,40 @@ const COLUMNS: { key: string; title: string; match: (s: TaskStatus) => boolean }
 ];
 
 /**
+ * Stop / resume. Stopping kills the agents that are running right now; whatever they
+ * committed stays on the task branch, so resuming continues from there instead of
+ * paying for the same work twice.
+ */
+function RunControl({ projectId, status }: { projectId: string; status: string }) {
+  const [busy, setBusy] = useState(false);
+  const terminal = status === "done" || status === "failed";
+  const stopped = status === "paused";
+  if (terminal) return null;
+
+  return (
+    <button
+      disabled={busy}
+      onClick={async () => {
+        setBusy(true);
+        try {
+          if (stopped) await api.resumeProject(projectId);
+          else await api.stopProject(projectId);
+        } finally {
+          setBusy(false);
+        }
+      }}
+      className={`rounded-lg border px-3 py-1.5 text-xs font-medium disabled:opacity-50 ${
+        stopped
+          ? "border-emerald-500 text-emerald-300 hover:bg-emerald-500/10"
+          : "border-rose-600 text-rose-300 hover:bg-rose-600/10"
+      }`}
+    >
+      {busy ? "…" : stopped ? "▶ Resume" : "■ Stop"}
+    </button>
+  );
+}
+
+/**
  * Per-project agent powers. Pushing is the one action that leaves this machine, so it
  * is off until a human turns it on — and it only works if a credential (SSH key or
  * token) was stored for the project.
@@ -77,6 +111,7 @@ export default function TasksPage() {
         </div>
         {project && (
           <div className="flex items-center gap-6">
+            <RunControl projectId={id!} status={project.status} />
             <Stat label="Cost" value={usd(project.costMicroUsd)} />
             <Stat label="Tokens" value={tokens(project.tokensIn + project.tokensOut)} />
             <div className="w-40">

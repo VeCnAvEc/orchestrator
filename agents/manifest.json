@@ -2,9 +2,10 @@
   "$schema": "./manifest.schema.json",
   "version": 1,
   "description": "Agent roster for the BOS orchestrator. Each role = skills it must follow + rights (tool/command scope) + power (model routing + budgets). The orchestrator loads this to build each agent's system prompt, tool allow-set, and per-run budget. `power.model` IS the model router: cheap models for mechanical roles, strong models for reasoning roles.",
-
-  "sharedSkills": ["security", "worktree-gate"],
-
+  "sharedSkills": [
+    "security",
+    "worktree-gate"
+  ],
   "denylist": {
     "note": "Command patterns forbidden for ALL agents, enforced by the driver regardless of role. See agents/skills/security.md for rationale.",
     "patterns": [
@@ -22,89 +23,182 @@
       "chmod\\s+-R\\s+777\\s+/"
     ]
   },
-
   "budgetsDefault": {
     "maxAttempts": 6,
-    "maxTurns": 40,
-    "maxUsdPerTask": 2.0,
-    "maxMinutesPerRun": 20
+    "maxTurns": 80,
+    "maxUsdPerTask": 4.0,
+    "maxMinutesPerRun": 25
   },
-
   "roles": {
     "planner": {
       "description": "Reads the spec (TZ) and produces a DAG of atomic tasks with deps and acceptance criteria. Does not write app code.",
       "promptPath": "roles/planner.md",
-      "skills": ["database", "backend", "frontend"],
+      "skills": [
+        "database",
+        "backend",
+        "frontend"
+      ],
       "rights": {
-        "tools": ["Read", "Grep", "Glob"],
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob"
+        ],
         "writeScope": "none",
         "canRunCommands": false
       },
-      "power": { "model": "opus", "maxTurns": 20, "maxUsdPerTask": 1.0 }
+      "power": {
+        "model": "opus",
+        "maxTurns": 25,
+        "maxUsdPerTask": 1.5
+      }
     },
-
     "backend": {
       "description": "Implements backend tasks: NestJS controllers/services/modules, TypeORM entities/migrations, queues, webhooks.",
       "promptPath": "roles/backend.md",
-      "skills": ["backend", "database"],
+      "skills": [
+        "backend",
+        "database"
+      ],
       "rights": {
-        "tools": ["Read", "Grep", "Glob", "Edit", "Write", "Bash"],
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob",
+          "Edit",
+          "Write",
+          "Bash"
+        ],
         "writeScope": "backend/**",
         "canRunCommands": true,
-        "commandAllow": ["npm", "npx", "node", "git", "tsc", "eslint", "jest"]
+        "commandAllow": [
+          "npm",
+          "npx",
+          "node",
+          "git",
+          "tsc",
+          "eslint",
+          "jest"
+        ]
       },
-      "power": { "model": "sonnet", "maxTurns": 40, "maxUsdPerTask": 2.0 }
+      "power": {
+        "model": "sonnet",
+        "maxTurns": 80,
+        "maxUsdPerTask": 4.0
+      }
     },
-
     "frontend": {
       "description": "Implements frontend tasks: React + Vite + Tailwind + Framer Motion components, pages, state, API wiring.",
       "promptPath": "roles/frontend.md",
-      "skills": ["frontend"],
+      "skills": [
+        "frontend"
+      ],
       "rights": {
-        "tools": ["Read", "Grep", "Glob", "Edit", "Write", "Bash"],
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob",
+          "Edit",
+          "Write",
+          "Bash"
+        ],
         "writeScope": "frontend/**",
         "canRunCommands": true,
-        "commandAllow": ["npm", "npx", "node", "git", "tsc", "eslint", "vite", "playwright"]
+        "commandAllow": [
+          "npm",
+          "npx",
+          "node",
+          "git",
+          "tsc",
+          "eslint",
+          "vite",
+          "playwright"
+        ]
       },
-      "power": { "model": "sonnet", "maxTurns": 40, "maxUsdPerTask": 2.0 }
+      "power": {
+        "model": "sonnet",
+        "maxTurns": 80,
+        "maxUsdPerTask": 4.0
+      }
     },
-
     "qa": {
       "description": "Writes and extends tests (unit + e2e), grows the reusable test base, closes dev cycles with testing. Runs but does not weaken tests to make them pass.",
       "promptPath": "roles/qa.md",
-      "skills": ["testing", "backend", "frontend"],
+      "skills": [
+        "testing",
+        "backend",
+        "frontend"
+      ],
       "rights": {
-        "tools": ["Read", "Grep", "Glob", "Edit", "Write", "Bash"],
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob",
+          "Edit",
+          "Write",
+          "Bash"
+        ],
         "writeScope": "{backend,frontend}/**/*.{spec,test,e2e}.*",
         "canRunCommands": true,
-        "commandAllow": ["npm", "npx", "node", "jest", "vitest", "playwright"]
+        "commandAllow": [
+          "npm",
+          "npx",
+          "node",
+          "jest",
+          "vitest",
+          "playwright"
+        ]
       },
-      "power": { "model": "sonnet", "maxTurns": 30, "maxUsdPerTask": 1.5 }
+      "power": {
+        "model": "sonnet",
+        "maxTurns": 50,
+        "maxUsdPerTask": 2.5
+      }
     },
-
     "security": {
       "description": "Audits a diff before merge against the security skill. Reports confirmed vs suspected findings; may block a merge. Does not ship features.",
       "promptPath": "roles/security.md",
-      "skills": ["security"],
+      "skills": [
+        "security"
+      ],
       "rights": {
-        "tools": ["Read", "Grep", "Glob", "Bash"],
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob",
+          "Bash"
+        ],
         "writeScope": "none",
         "canRunCommands": true,
-        "commandAllow": ["grep", "rg", "npm", "node"]
+        "commandAllow": [
+          "grep",
+          "rg",
+          "npm",
+          "node"
+        ]
       },
-      "power": { "model": "opus", "maxTurns": 25, "maxUsdPerTask": 1.5 }
+      "power": {
+        "model": "opus",
+        "maxTurns": 30,
+        "maxUsdPerTask": 2.0
+      }
     },
-
     "validator": {
       "description": "Cheap deterministic-gate summarizer + feedback writer. Turns raw gate output (typecheck/lint/test/build) into a compact, actionable feedback note for retries. No code changes.",
       "promptPath": "roles/validator.md",
       "skills": [],
       "rights": {
-        "tools": ["Read"],
+        "tools": [
+          "Read"
+        ],
         "writeScope": "none",
         "canRunCommands": false
       },
-      "power": { "model": "haiku", "maxTurns": 6, "maxUsdPerTask": 0.25 }
+      "power": {
+        "model": "haiku",
+        "maxTurns": 6,
+        "maxUsdPerTask": 0.25
+      }
     }
   }
 }

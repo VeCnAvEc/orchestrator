@@ -57,6 +57,16 @@ export const api = {
     await send(`/api/credentials/${id}`, "DELETE");
   },
 
+  /** Stop a project: no new dispatch, running agents are killed. */
+  async stopProject(id: string): Promise<Project> {
+    return send<Project>(`/api/projects/${id}/stop`, "POST");
+  },
+
+  /** Resume a stopped project; cut-off tasks continue from their branch. */
+  async resumeProject(id: string): Promise<Project> {
+    return send<Project>(`/api/projects/${id}/resume`, "POST");
+  },
+
   /** Project policy — today: whether agents may push. */
   async setPolicy(projectId: string, policy: { allowPush?: boolean }): Promise<Project> {
     return send<Project>(`/api/projects/${projectId}/policy`, "PATCH", policy);
