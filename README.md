@@ -45,6 +45,7 @@ Three independent switches decide what the same code does (all in `.env`):
 | `STORE` | `memory` · `postgres` | where state lives (TypeORM + auto-migrations for Postgres) |
 | `QUEUE` | `inline` · `bullmq` | in-process bounded pool, or durable Redis jobs that survive a crash |
 | `RUNNER` | `sim` · `claude` | deterministic simulation, or real agents in real git worktrees |
+| `MEMORY` | `off` · `pg` · `hybrid` | agent memory: none, the Postgres bi-temporal graph, or that plus Qdrant vector recall |
 
 `memory + inline + sim` is the zero-setup demo; `postgres + bullmq + claude` is the
 production daemon. Everything in between is valid — the engine never knows which.
@@ -56,14 +57,16 @@ backend/                 NestJS + TypeORM + BullMQ (npm)
   src/api/               REST + WebSocket gateway, intake, read models
     orchestrator/        the loop: plan → dispatch → attempt → gate → merge/retry
                          sim.ts (simulated agent) · claude-runner.ts (real adapters)
-                         workspace.ts (target repo bootstrap + gate stage resolution)
+                         workspace.ts (repo bootstrap/adoption, constitution, change specs)
     store/               IStore + in-memory store + TypeOrmStore + DI module
     queue/               dispatcher seam: InlineDispatcher · TaskRunner (BullMQ)
   src/driver/            spawn `claude` CLI, parse stream-json, git worktrees,
-                         denylist (compile/guard + deny-hook.mjs PreToolUse hook)
+                         repo-lock.ts (single-writer lock), denylist (guard + PreToolUse hook)
   src/engine/            planner, DAG, gate, retry/budget policy, supervisor, recovery
   src/entities/          TypeORM entities · src/migrations/ schema
-  src/common/            config (.env loader) + agents/manifest.json loader
+  src/memory/            agent memory: bi-temporal fact graph (Postgres), episodes,
+                         Qdrant client, local embeddings, evidence → facts
+  src/common/            config (.env loader), agents/manifest.json loader, keyed mutex
   src/tg/                grammY Telegram listener → intake API
   scripts/smoke-agent.ts one real agent run, end to end, for a few cents
 frontend/                React + Vite + Tailwind + Framer Motion
@@ -71,7 +74,7 @@ frontend/                React + Vite + Tailwind + Framer Motion
   e2e/                   Playwright specs driving the live board
 agents/                  Agent roster: skills, roles, rights, "power" (models)
   manifest.json          role → skills + rights + model + budgets + denylist
-infra/                   docker-compose (postgres + redis)
+infra/                   docker-compose (postgres + redis + qdrant)
 workspace/               git repos the orchestrator builds INTO (gitignored)
 ```
 
@@ -99,6 +102,48 @@ workspace/               git repos the orchestrator builds INTO (gitignored)
    failed with "Blocked: a prerequisite task failed" instead of waiting forever.
 8. **Progress** — `project.progress = done / total`; cost and tokens roll up live.
 
+## Spec-driven, greenfield and brownfield
+
+Two artifacts live in the **target** repo, next to the code they govern:
+
+- `spec/constitution.md` — the **governance layer**: standards every task is bound by.
+  It is generated for a fresh repo, editable by a human, and injected into the *system*
+  prompt of the planner and of every role agent (not into task text an agent can skim).
+- `spec/changes/<slug>/proposal.md` — the **continuity layer**: for a change to an
+  existing codebase, the planner writes a delta spec (what changes, what stays baseline,
+  risks, rollback). It is committed **before any code**, and archived under
+  `spec/changes/archive/` with the outcome when the change settles.
+
+Point a project at an existing repository (`repoDir` on intake, or the "Existing repo"
+field on the board) and the planner switches to **delta mode**: the current code is an
+immutable baseline, it plans only the change, references real paths, and extends the
+conventions already there instead of re-scaffolding. The repo is validated first — it
+must be a git repo, on a branch, with a clean tree — and agents still work only in
+worktrees, merging solely through a green gate. The orchestrator refuses to adopt its
+own repository.
+
+## Agent memory
+
+Memory is written from **evidence, not self-report**: the files a merge actually
+landed, the npm scripts the repo defines, which gate stage went red, what the policy
+decided. An agent claiming "I refactored the parser" never becomes a fact; the diff does.
+
+- **Semantic layer** — facts as edges of a bi-temporal knowledge graph
+  (`subject —predicate→ object`). Each edge stores *valid time* (true in the world) and
+  *transaction time* (learned / unlearned). A contradicting fact **invalidates** its
+  predecessor instead of deleting it, so `recall({ asOf })` answers what the project
+  believed at any past moment — "the repo used vitest until task 7, then jest".
+- **Episodic layer** — what each attempt did and how it ended, so the next agent knows
+  which dead end was already tried.
+- **Recall is hybrid**: Postgres full-text + one hop of graph expansion around the
+  matched entities + Qdrant vector search, fused by reciprocal rank. Embeddings are
+  computed **locally** (transformers.js, all-MiniLM-L6-v2, 384-d) — the subscription
+  offers no embeddings API and no data leaves the machine. Missing Qdrant degrades to
+  lexical recall; memory never fails a task.
+
+The recalled block is bounded and injected into the task prompt, and every write/recall
+is recorded in the run transcript (`memory` events) so you can see what the agent knew.
+
 ## Reliability (prod, not demo-ware)
 
 - **Telemetry** — every run persists its transcript (stream-json events), gate results,
@@ -114,6 +159,11 @@ workspace/               git repos the orchestrator builds INTO (gitignored)
 - **Snapshot recovery** — all state is in Postgres and jobs are durable in Redis. On
   boot the orchestrator reconciles: tasks left `running` are reset, their orphan
   worktrees are pruned, and everything in flight is re-enqueued (attempts are idempotent).
+- **Single-writer locks** — every repo-mutating git operation (worktree create, merge,
+  teardown) runs under a per-repo lock: a keyed mutex inside the daemon plus an atomic
+  `mkdir` lock that also holds across processes, with stale takeover. Without it two
+  agents finishing together race on `.git/index.lock`; measured on this repo, 3 of 4
+  concurrent merges failed and left the target mid-merge.
 - **Denylist** — dangerous commands are blocked by a **PreToolUse hook** the CLI runs
   before every Bash call (`backend/src/driver/deny-hook.mjs`, exit 2 = blocked), with
   patterns from `agents/manifest.json`. Each role also gets a scoped tool allow-set.
@@ -150,15 +200,15 @@ cd frontend && npm i && npm run dev
 Checks:
 
 ```bash
-cd backend  && npm run typecheck && npm run lint && npm test   # 100 tests
+cd backend  && npm run typecheck && npm run lint && npm test   # 128 tests
 cd frontend && npm run build && npx playwright test            # 2 e2e specs
 ```
 
 ## Production path (Postgres + BullMQ)
 
 ```bash
-docker compose --env-file .env -f infra/docker-compose.yml up -d   # postgres + redis
-cd backend && STORE=postgres QUEUE=bullmq npm run start:api        # migrations auto-run
+docker compose --env-file .env -f infra/docker-compose.yml up -d   # postgres + redis + qdrant
+cd backend && STORE=postgres QUEUE=bullmq MEMORY=hybrid npm run start:api   # migrations auto-run
 ```
 
 State now survives restarts: kill the API mid-run and start it again — interrupted
@@ -186,7 +236,7 @@ red gate and burn retries.
 
 ### Verified end-to-end
 
-A real run of a small spec ("dependency-free slugify library with node:test tests")
+**Greenfield** — a small spec ("dependency-free slugify library with node:test tests")
 on Postgres + BullMQ + `RUNNER=claude`:
 
 | | |
@@ -196,6 +246,17 @@ on Postgres + BullMQ + `RUNNER=claude`:
 | gate | `committed` + `npm test` green on every task → 3 merge commits on `main` |
 | result | working library, **7 tests passing** in the produced repo |
 | cost | **$0.94** total, ~55k input / ~7.8k output tokens, all persisted |
+
+**Brownfield** — a change request ("add `slugifyUnique(text, taken)`") against that same
+repo, with `MEMORY=hybrid`:
+
+| | |
+|---|---|
+| planning | delta mode: proposal committed as `spec/changes/unique-slugs-…/proposal.md` before any code |
+| agents | 3 tasks (2 in parallel), each extending existing files, 1 attempt each |
+| memory | task 1 wrote 4 facts + 1 episode; tasks 2–3 recalled them (one hit came from the **vector** side) |
+| result | `slugifyUnique` shipped, suite grew 7 → **13 tests**, proposal archived with "3/3 tasks merged" |
+| cost | **$0.90** total |
 
 ## Telegram intake
 
@@ -214,6 +275,7 @@ dev proxy and the Playwright runner all read the same file, so changing `API_POR
 moves the whole stack. Ports for Postgres/Redis are configurable too, which matters on
 a machine already running something on 5432/6379.
 
-Status: **all five increments are done** — foundation, driver + engine, DB/migrations,
+Status: **all six increments are done** — foundation, driver + engine, DB/migrations,
 API + live board, frontend, production path (Postgres + BullMQ + snapshot recovery),
-Telegram intake, and real agent runs verified end to end. See `.claude/TASKS.md`.
+Telegram intake, real agent runs, single-writer locks, spec-driven brownfield workflow
+and agent memory — all verified end to end. See `.claude/TASKS.md`.
