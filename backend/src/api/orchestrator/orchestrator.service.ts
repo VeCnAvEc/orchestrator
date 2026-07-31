@@ -1041,29 +1041,133 @@ function inputTokens(usage: RunUsage): number {
   return usage.inputTokens + usage.cacheReadInputTokens + usage.cacheCreationInputTokens;
 }
 
-/** Keep transcript payloads small and useful: type/subtype + a text or tool summary. */
+/**
+ * Compact one stream-json event into a transcript entry that a human can actually read.
+ *
+ * The raw stream is mostly bookkeeping: an `assistant` message whose content is a tool
+ * call, then a `user` message carrying that tool's result. Storing only the type gives
+ * a wall of "assistant / user {}" that says nothing about what the agent did. So each
+ * event keeps *what happened*: the text, which tool with which argument (the command,
+ * the file, the pattern), and how the tool answered — all bounded, because this is
+ * persisted for every run.
+ */
 export function compactEvent(e: StreamEvent): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   if (e.subtype) out.subtype = e.subtype;
+
+  // The init event describes the agent itself.
+  if (e.type === "system" && e.subtype === "init") {
+    if (typeof e.model === "string") out.model = e.model;
+    if (typeof e.cwd === "string") out.cwd = e.cwd;
+    if (Array.isArray(e.tools)) out.toolCount = e.tools.length;
+    if (typeof e.permissionMode === "string") out.permissionMode = e.permissionMode;
+  }
+
   const message = e.message as { content?: unknown; model?: string } | undefined;
   if (message?.model) out.model = message.model;
+
   const content = message?.content;
   if (Array.isArray(content)) {
     const texts: string[] = [];
-    const tools: string[] = [];
+    const calls: Array<Record<string, unknown>> = [];
+    const results: Array<Record<string, unknown>> = [];
+    let thinking = 0;
+
     for (const block of content as Array<Record<string, unknown>>) {
-      if (block?.type === "text" && typeof block.text === "string") texts.push(block.text);
-      if (block?.type === "tool_use" && typeof block.name === "string") tools.push(block.name);
+      switch (block?.type) {
+        case "text":
+          if (typeof block.text === "string" && block.text.trim()) texts.push(block.text);
+          break;
+        case "thinking":
+          thinking++;
+          break;
+        case "tool_use":
+          calls.push({
+            name: String(block.name ?? "tool"),
+            detail: toolDetail(String(block.name ?? ""), block.input as Record<string, unknown> | undefined),
+          });
+          break;
+        case "tool_result": {
+          const preview = resultPreview(block.content);
+          results.push({
+            ok: block.is_error !== true,
+            ...(preview ? { preview } : {}),
+          });
+          break;
+        }
+      }
     }
-    if (texts.length) out.text = texts.join("\n").slice(0, 2000);
-    if (tools.length) out.tools = tools;
+    if (texts.length) out.text = texts.join("\n").slice(0, MAX_TEXT);
+    if (thinking) out.thinking = thinking;
+    if (calls.length) out.calls = calls;
+    if (results.length) out.results = results;
   } else if (typeof e.result === "string") {
-    out.text = e.result.slice(0, 2000);
+    out.text = e.result.slice(0, MAX_TEXT);
   }
+
   if (typeof e.total_cost_usd === "number") out.total_cost_usd = e.total_cost_usd;
   if (typeof e.num_turns === "number") out.num_turns = e.num_turns;
   if (e.usage) out.usage = e.usage;
+  // A throttling notice is worth seeing: it explains a slow or retried run.
+  const rateLimit = e.rate_limit_info as { status?: string } | undefined;
+  if (rateLimit?.status) out.rateLimit = rateLimit.status;
   return out;
+}
+
+const MAX_TEXT = 2000;
+const MAX_DETAIL = 300;
+const MAX_PREVIEW = 400;
+
+/** The one argument that says what a tool call is doing. */
+function toolDetail(name: string, input?: Record<string, unknown>): string {
+  if (!input) return "";
+  const str = (v: unknown): string => (typeof v === "string" ? v : "");
+  const clip = (v: string): string => (v.length > MAX_DETAIL ? `${v.slice(0, MAX_DETAIL)}…` : v);
+
+  switch (name) {
+    case "Bash":
+      return clip(str(input.command) || str(input.description));
+    case "Read":
+      return clip(str(input.file_path) + (input.limit ? ` (${input.offset ?? 0}..+${input.limit})` : ""));
+    case "Write": {
+      const lines = str(input.content).split("\n").length;
+      return clip(`${str(input.file_path)} (${lines} line${lines === 1 ? "" : "s"})`);
+    }
+    case "Edit":
+      return clip(`${str(input.file_path)}${input.replace_all ? " (all occurrences)" : ""}`);
+    case "Glob":
+    case "Grep":
+      return clip(`${str(input.pattern)}${input.path ? ` in ${str(input.path)}` : ""}`);
+    case "WebFetch":
+      return clip(str(input.url));
+    case "WebSearch":
+      return clip(str(input.query));
+    case "TodoWrite":
+      return Array.isArray(input.todos) ? `${input.todos.length} item(s)` : "";
+    case "Task":
+      return clip(str(input.description) || str(input.subagent_type));
+    default: {
+      // Unknown tool: show the first short scalar argument rather than nothing.
+      const first = Object.entries(input).find(([, v]) => typeof v === "string" && v.length < 200);
+      return first ? clip(`${first[0]}=${first[1] as string}`) : "";
+    }
+  }
+}
+
+/** First useful lines of a tool result, so a failure is visible without digging. */
+function resultPreview(content: unknown): string {
+  const text =
+    typeof content === "string"
+      ? content
+      : Array.isArray(content)
+        ? (content as Array<Record<string, unknown>>)
+            .map((b) => (typeof b.text === "string" ? b.text : ""))
+            .filter(Boolean)
+            .join("\n")
+        : "";
+  const trimmed = text.trim();
+  if (!trimmed) return "";
+  return trimmed.length > MAX_PREVIEW ? `${trimmed.slice(0, MAX_PREVIEW)}…` : trimmed;
 }
 
 /**

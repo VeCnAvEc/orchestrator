@@ -1,8 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { duration, tokens, usd } from "../format";
 import { useLive } from "../live";
-import { Run } from "../types";
+import { Run, RunEvent } from "../types";
 import { RoleBadge, StatusBadge } from "../ui";
 
 export default function RunDetailPage() {
@@ -110,27 +110,190 @@ function RunRow({ run }: { run: Run }) {
             </div>
           )}
           <p className="mb-1 text-[11px] uppercase tracking-wide text-slate-500">Transcript</p>
-          <div className="max-h-64 overflow-y-auto rounded bg-slate-950 p-2 font-mono text-[11px] text-slate-400">
-            {events.length === 0 && <span className="text-slate-600">loading…</span>}
-            {events.map((e) => (
-              <div key={e.id} className="whitespace-pre-wrap py-0.5">
-                <span className="text-slate-600">{e.type}</span>{" "}
-                {summarize(e.type, e.payload)}
-              </div>
-            ))}
-          </div>
+          <Transcript events={events} live={run.status === "running"} />
         </div>
       )}
     </div>
   );
 }
 
-function summarize(type: string, payload: Record<string, unknown>): string {
-  if (type === "result") {
-    return `${payload.decision ?? ""} — ${payload.reason ?? ""} ($${payload.total_cost_usd ?? 0})`;
+/**
+ * The transcript sticks to the bottom while you are at the bottom, and stops following
+ * the moment you scroll up to read something — the behaviour every log viewer needs and
+ * few have. A button appears when new lines arrive while you are reading history.
+ */
+function Transcript({ events, live }: { events: RunEvent[]; live: boolean }) {
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [following, setFollowing] = useState(true);
+
+  const onScroll = () => {
+    const el = boxRef.current;
+    if (!el) return;
+    // 24px of slack: "close enough to the bottom" counts as following.
+    setFollowing(el.scrollHeight - el.scrollTop - el.clientHeight < 24);
+  };
+
+  // Layout effect so the jump happens before the browser paints the new lines.
+  useLayoutEffect(() => {
+    const el = boxRef.current;
+    if (el && following) el.scrollTop = el.scrollHeight;
+  }, [events.length, following]);
+
+  return (
+    <div className="relative">
+      <div
+        ref={boxRef}
+        onScroll={onScroll}
+        className="max-h-96 overflow-y-auto rounded bg-slate-950 p-2 font-mono text-[11px] leading-relaxed text-slate-400"
+      >
+        {events.length === 0 && <span className="text-slate-600">loading…</span>}
+        {events.map((e) => (
+          <EventLine key={e.id} event={e} />
+        ))}
+      </div>
+      {!following && (
+        <button
+          onClick={() => {
+            setFollowing(true);
+            const el = boxRef.current;
+            if (el) el.scrollTop = el.scrollHeight;
+          }}
+          className="absolute bottom-2 right-3 rounded-full border border-slate-700 bg-slate-900 px-2.5 py-1 text-[11px] text-slate-300 shadow hover:border-slate-500"
+        >
+          ↓ {live ? "follow" : "latest"}
+        </button>
+      )}
+    </div>
+  );
+}
+
+interface ToolCall {
+  name: string;
+  detail?: string;
+}
+interface ToolResult {
+  ok: boolean;
+  preview?: string;
+}
+
+/** One transcript entry, rendered for what it actually is. */
+function EventLine({ event }: { event: RunEvent }) {
+  const p = event.payload as Record<string, unknown>;
+  const calls = (p.calls as ToolCall[] | undefined) ?? [];
+  const results = (p.results as ToolResult[] | undefined) ?? [];
+  const text = typeof p.text === "string" ? p.text : "";
+
+  if (event.type === "system") {
+    return (
+      <Line tone="muted" label="system">
+        {p.subtype === "init"
+          ? `session start · model ${p.model ?? "?"}${p.toolCount ? ` · ${p.toolCount} tools` : ""}${
+              p.permissionMode ? ` · ${p.permissionMode}` : ""
+            }${p.cwd ? ` · ${p.cwd}` : ""}`
+          : String(p.subtype ?? "")}
+      </Line>
+    );
   }
-  if (type === "assistant") return String(payload.text ?? "");
-  if (type === "gate") return (payload as { passed?: boolean }).passed ? "passed" : "failed";
-  if (type === "system") return `init (${payload.model ?? ""})`;
-  return JSON.stringify(payload).slice(0, 160);
+
+  if (event.type === "rate_limit_event") {
+    return (
+      <Line tone="warn" label="throttled">
+        {String(p.rateLimit ?? "rate limited by the provider")}
+      </Line>
+    );
+  }
+
+  if (event.type === "gate") {
+    const stages = (p.stages as Array<{ name: string; passed: boolean; output?: string }> | undefined) ?? [];
+    const red = stages.find((s) => !s.passed);
+    return (
+      <Line tone={p.passed ? "ok" : "bad"} label="gate">
+        {stages.map((s) => `${s.passed ? "✓" : "✗"} ${s.name}`).join("  ")}
+        {red?.output ? `\n${red.output.slice(0, 600)}` : ""}
+      </Line>
+    );
+  }
+
+  if (event.type === "result") {
+    return (
+      <Line tone={p.outcome === "ok" ? "ok" : "bad"} label="result">
+        {`${p.outcome ?? ""} → ${p.decision ?? ""}${p.reason ? ` (${p.reason})` : ""} · ${p.num_turns ?? 0} turns · $${Number(
+          p.total_cost_usd ?? 0,
+        ).toFixed(4)}`}
+      </Line>
+    );
+  }
+
+  if (event.type === "memory") {
+    return (
+      <Line tone="muted" label="memory">
+        {p.wrote !== undefined
+          ? `remembered ${p.wrote} fact(s) + "${p.episode ?? ""}"`
+          : `recalled ${p.recalled ?? 0} fact(s), ${p.episodes ?? 0} episode(s) via ${
+              Array.isArray(p.via) ? (p.via as string[]).join("+") : "?"
+            }`}
+      </Line>
+    );
+  }
+
+  if (event.type === "credentials") {
+    return (
+      <Line tone="warn" label="credentials">
+        {`granted ${(p.granted as string[] | undefined)?.join(", ") ?? ""} · push ${p.push ?? "blocked"}`}
+      </Line>
+    );
+  }
+
+  if (event.type === "stopped" || event.type === "error") {
+    return (
+      <Line tone="bad" label={event.type}>
+        {String(p.reason ?? p.message ?? "")}
+      </Line>
+    );
+  }
+
+  // assistant / user: the actual work — text, tool calls, tool answers.
+  return (
+    <>
+      {text && (
+        <Line tone="text" label="agent">
+          {text}
+        </Line>
+      )}
+      {p.thinking ? <Line tone="muted" label="thinking">{`${p.thinking} block(s)`}</Line> : null}
+      {calls.map((c, i) => (
+        <Line key={`c${i}`} tone="tool" label={c.name}>
+          {c.detail ?? ""}
+        </Line>
+      ))}
+      {results.map((r, i) => (
+        <Line key={`r${i}`} tone={r.ok ? "muted" : "bad"} label={r.ok ? "→" : "→ error"}>
+          {r.preview ?? (r.ok ? "ok" : "failed")}
+        </Line>
+      ))}
+      {!text && !calls.length && !results.length && !p.thinking && (
+        <Line tone="muted" label={event.type}>
+          {""}
+        </Line>
+      )}
+    </>
+  );
+}
+
+const TONES: Record<string, string> = {
+  muted: "text-slate-600",
+  text: "text-slate-300",
+  tool: "text-sky-300",
+  ok: "text-emerald-300",
+  bad: "text-rose-300",
+  warn: "text-amber-300",
+};
+
+function Line({ tone, label, children }: { tone: keyof typeof TONES; label: string; children: React.ReactNode }) {
+  return (
+    <div className="flex gap-2 py-0.5">
+      <span className={`shrink-0 ${TONES[tone] ?? "text-slate-600"}`}>{label}</span>
+      <span className="min-w-0 whitespace-pre-wrap break-words text-slate-400">{children}</span>
+    </div>
+  );
 }

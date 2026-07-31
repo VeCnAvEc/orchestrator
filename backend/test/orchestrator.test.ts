@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OrchestratorService } from "../src/api/orchestrator/orchestrator.service";
+import { compactEvent, OrchestratorService } from "../src/api/orchestrator/orchestrator.service";
 import { StoreService } from "../src/api/store/store.service";
 import { AppConfig } from "../src/common/env";
 import { ProjectStatus, TaskStatus } from "../src/entities/enums";
@@ -366,4 +366,71 @@ describe("reviving is scoped to what the revived task actually blocked", () => {
     expect(second.revived).toContain(afterBoth.id);
     await svc.onModuleDestroy();
   }, 60_000);
+});
+
+describe("transcript entries", () => {
+  it("records what the agent did, not just that it said something", () => {
+    const entry = compactEvent({
+      type: "assistant",
+      message: {
+        model: "claude-sonnet",
+        content: [
+          { type: "thinking", thinking: "…" },
+          { type: "text", text: "Installing the dependencies first." },
+          { type: "tool_use", name: "Bash", input: { command: "npm ci --no-audit", description: "install deps" } },
+          { type: "tool_use", name: "Write", input: { file_path: "src/app.ts", content: "a\nb\nc" } },
+          { type: "tool_use", name: "Grep", input: { pattern: "TODO", path: "src" } },
+        ],
+      },
+    });
+
+    expect(entry.text).toBe("Installing the dependencies first.");
+    expect(entry.thinking).toBe(1);
+    expect(entry.calls).toEqual([
+      { name: "Bash", detail: "npm ci --no-audit" },
+      { name: "Write", detail: "src/app.ts (3 lines)" },
+      { name: "Grep", detail: "TODO in src" },
+    ]);
+  });
+
+  it("keeps the answer a tool gave, including failures", () => {
+    const ok = compactEvent({
+      type: "user",
+      message: { content: [{ type: "tool_result", content: "added 412 packages in 9s" }] },
+    });
+    expect(ok.results).toEqual([{ ok: true, preview: "added 412 packages in 9s" }]);
+
+    const failed = compactEvent({
+      type: "user",
+      message: {
+        content: [{ type: "tool_result", is_error: true, content: [{ type: "text", text: "ENOENT: no such file" }] }],
+      },
+    });
+    expect(failed.results).toEqual([{ ok: false, preview: "ENOENT: no such file" }]);
+  });
+
+  it("describes the session and a throttling notice", () => {
+    const init = compactEvent({
+      type: "system",
+      subtype: "init",
+      model: "claude-sonnet",
+      cwd: "/tmp/wt",
+      tools: ["Read", "Write", "Bash"],
+      permissionMode: "bypassPermissions",
+    });
+    expect(init).toMatchObject({ model: "claude-sonnet", cwd: "/tmp/wt", toolCount: 3, permissionMode: "bypassPermissions" });
+
+    const limited = compactEvent({ type: "rate_limit_event", rate_limit_info: { status: "rejected" } });
+    expect(limited.rateLimit).toBe("rejected");
+  });
+
+  it("bounds what it stores — a transcript is persisted for every run", () => {
+    const huge = "x".repeat(50_000);
+    const entry = compactEvent({
+      type: "assistant",
+      message: { content: [{ type: "text", text: huge }, { type: "tool_use", name: "Bash", input: { command: huge } }] },
+    });
+    expect((entry.text as string).length).toBeLessThanOrEqual(2000);
+    expect(((entry.calls as Array<{ detail: string }>)[0].detail).length).toBeLessThanOrEqual(301);
+  });
 });
