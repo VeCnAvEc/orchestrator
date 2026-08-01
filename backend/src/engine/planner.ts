@@ -1,4 +1,5 @@
 import { AgentRole } from "../entities/enums";
+import { asComplexity, TIERS } from "./complexity";
 import { findCycle } from "./dag";
 import { Plan, PlanMode, PlannedTask } from "./types";
 
@@ -33,13 +34,31 @@ export function buildPlannerPrompt(args: {
     : "";
   const repo = args.repoSummary ? `\n\n## Existing repository\n\n${args.repoSummary}` : "";
 
+  const taskShape =
+    '{ "key": "string, unique", "title": "string", "description": "string", "acceptance": "string", ' +
+    '"role": "planner|backend|frontend|qa|security|validator", "deps": ["keys of prerequisite tasks"], ' +
+    '"complexity": 1-6, "priority": integer }';
   const contract = delta
-    ? '{ "proposal": "markdown: what changes, what stays untouched, risks, how to roll back", "tasks": [ { "key": "string, unique", "title": "string", "description": "string", "acceptance": "string", "role": "planner|backend|frontend|qa|security|validator", "deps": ["keys of prerequisite tasks"] } ] }'
-    : '{ "tasks": [ { "key": "string, unique", "title": "string", "description": "string", "acceptance": "string", "role": "planner|backend|frontend|qa|security|validator", "deps": ["keys of prerequisite tasks"] } ] }';
+    ? `{ "proposal": "markdown: what changes, what stays untouched, risks, how to roll back", "tasks": [ ${taskShape} ] }`
+    : `{ "tasks": [ ${taskShape} ] }`;
+
+  const tierLines = (Object.values(TIERS) as { tier: number; name: string; maxUsdPerTask: number; maxTurns: number }[])
+    .map((t) => `    ${t.tier} = ${t.name} (~${t.maxTurns} turns, up to $${t.maxUsdPerTask})`)
+    .join("\n");
 
   const rules = [
     "Rules: keys are unique and stable; deps reference existing keys only; no cycles;",
     "prefer many small atomic tasks; split backend/frontend into separate tasks with a dependency.",
+    "",
+    "COMPLEXITY (1-6) — rate each task by how much work it truly is. This sets its turn AND",
+    "money budget, and the sum across tasks is shown to the human as the project's worst-case cost,",
+    "so rate HONESTLY and STRICTLY — do not under-rate to look cheap, and do not pad. The tiers:",
+    tierLines,
+    "A task you cannot honestly fit in tier 4 should usually be SPLIT, not marked 5-6.",
+    "",
+    "PRIORITY — an integer ordering when tasks become ready (lower runs first). Foundations",
+    "(schema, config, shared types) get the lowest numbers; leaf features and final QA the highest.",
+    "Dependencies still gate readiness; priority only orders tasks that are ready at the same time.",
   ];
   if (args.budgets) {
     rules.push(
@@ -144,6 +163,9 @@ export function parsePlan(text: string): Plan {
       throw new PlanValidationError(`task "${key}" has invalid role "${role}"`);
     }
     const deps = Array.isArray(o.deps) ? o.deps.map((d) => String(d)) : [];
+    // complexity is coerced to a valid tier (defaults if missing/garbage); priority
+    // defaults to the task's position so an omitted field still yields a stable order.
+    const priorityRaw = Number(o.priority);
     tasks.push({
       key,
       title: String(o.title ?? key).trim(),
@@ -151,6 +173,8 @@ export function parsePlan(text: string): Plan {
       acceptance: String(o.acceptance ?? "").trim(),
       role: role as AgentRole,
       deps,
+      complexity: asComplexity(o.complexity),
+      priority: Number.isFinite(priorityRaw) ? Math.trunc(priorityRaw) : i,
     });
   }
 

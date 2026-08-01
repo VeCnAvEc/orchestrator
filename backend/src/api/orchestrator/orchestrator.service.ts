@@ -10,6 +10,7 @@ import { executeTask } from "../../engine/supervisor";
 import { blockedTasks, readyTasks } from "../../engine/dag";
 import { planRecovery } from "../../engine/reconcile";
 import { decide } from "../../engine/policy";
+import { asComplexity, Complexity, estimateProjectCostUsd, nextTier, tierBudgets } from "../../engine/complexity";
 import { AgentPort, GatePort, WorktreePort } from "../../engine/ports";
 import { Budgets, DagTask, Plan, PlanMode } from "../../engine/types";
 import { AppConfig, repoRoot } from "../../common/env";
@@ -138,6 +139,8 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
           role: pt.role,
           deps: [],
           status: TaskStatus.Planned,
+          complexity: pt.complexity,
+          priority: pt.priority,
         }),
       );
       idByKey.set(pt.key, task.id);
@@ -148,6 +151,20 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       const deps = pt.deps.map((k) => idByKey.get(k)).filter((v): v is string => Boolean(v));
       if (deps.length) await this.store.patchTask(id, { deps });
     }
+
+    // Honest, strict up-front budget estimate: worst case is every task hitting its tier's
+    // money cap. We report it against the project budget as a WARNING — it never throttles
+    // or blocks execution, it just tells the operator the truth before the run burns money.
+    const worstCaseUsd = estimateProjectCostUsd(plan.tasks.map((t) => t.complexity));
+    const budgetUsd = project.budgetMicroUsd / 1e6;
+    const short = budgetUsd > 0 && worstCaseUsd > budgetUsd;
+    this.log.log(
+      `budget estimate for ${project.id}: worst case up to $${worstCaseUsd.toFixed(2)} across ` +
+        `${plan.tasks.length} tasks; project budget $${budgetUsd.toFixed(2)}` +
+        (short
+          ? ` — WARNING: the budget may be too low by ~$${(worstCaseUsd - budgetUsd).toFixed(2)}; the run will proceed and will stop tasks if it hits the cap.`
+          : ` — within budget.`),
+    );
 
     await this.store.patchProject(project.id, { status: ProjectStatus.Running });
     await this.dispatchReady(project.id);
@@ -393,7 +410,15 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
   // ── scheduling ────────────────────────────────────────────
 
   private toDag(tasks: TaskView[]): DagTask[] {
-    return tasks.map((t) => ({ id: t.id, deps: t.deps, status: t.status }));
+    return tasks.map((t) => ({ id: t.id, deps: t.deps, status: t.status, priority: t.priority }));
+  }
+
+  /** Commit count on a task's branch (0 if it has none) — the progress signal for escalation. */
+  private async branchCommits(repoDir: string, taskId: string): Promise<number> {
+    const r = await git(["rev-list", "--count", `task/${taskId}`], repoDir);
+    if (r.code !== 0) return 0;
+    const n = parseInt(r.stdout.trim(), 10);
+    return Number.isFinite(n) ? n : 0;
   }
 
   /** Queue every task whose dependencies are satisfied and that isn't already running. */
@@ -488,11 +513,12 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       budgets: this.config.budgets,
       defaultModel: this.config.defaultModel,
     });
-    // A revived task carries the extra allowance a human granted it.
+    // The task's complexity tier sets its turn AND money budget; a revived/escalated task
+    // carries the extra allowance granted on top of the tier's money cap.
     const boostUsd = task.budgetBoostMicroUsd / 1e6;
-    const withBoost: Budgets = { ...profile.budgets, maxUsdPerTask: profile.budgets.maxUsdPerTask + boostUsd };
+    const tiered = tierBudgets(asComplexity(task.complexity), profile.budgets, boostUsd);
     const budgets: Budgets =
-      this.config.runner === "claude" ? withBoost : { ...withBoost, maxAttempts: SIM_MAX_ATTEMPTS };
+      this.config.runner === "claude" ? tiered : { ...tiered, maxAttempts: SIM_MAX_ATTEMPTS };
 
     await this.store.patchTask(taskId, { status: TaskStatus.Running });
     const run = await this.store.startRun({
@@ -623,6 +649,41 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
         ? res.decision.delayMs
         : Math.min(res.decision.delayMs, SIM_RETRY_CAP_MS);
       return { requeueDelayMs: delay };
+    }
+
+    // Auto-escalation: a task that ran out of turns/money but is genuinely PROGRESSING
+    // (new commits on its branch since the last attempt) is bumped to the next complexity
+    // tier — more turns AND budget — and retried, instead of failing. A task that was just
+    // looping (no new commits) is NOT rewarded; it falls through to the normal failure. This
+    // is the "analyse before you pay" rule: only real progress earns more resources.
+    if (
+      this.config.runner === "claude" &&
+      project.repoDir &&
+      res.decision.action === "fail" &&
+      (res.telemetry.outcome === "incomplete" || res.decision.budgetStop === true) &&
+      asComplexity(task.complexity) < 6 &&
+      !spend.exhausted &&
+      !(await this.isStopped(project.id))
+    ) {
+      const commits = await this.branchCommits(project.repoDir, task.id);
+      if (commits > task.progressCommits) {
+        const bumped: Complexity = nextTier(asComplexity(task.complexity));
+        this.inflight.delete(taskId);
+        await this.store.patchTask(taskId, {
+          status: TaskStatus.Queued,
+          attempts: 0,
+          complexity: bumped,
+          progressCommits: commits,
+          feedback:
+            `[escalated] real progress (${task.progressCommits}→${commits} commits) but ran out of room — ` +
+            `raised to complexity ${bumped} (more turns + budget) and resuming.\n\n${res.feedback}`,
+          ...totals,
+        });
+        this.log.log(
+          `escalated task ${task.id} to complexity ${bumped} (progress ${task.progressCommits}→${commits} commits)`,
+        );
+        return { requeueDelayMs: 1000 };
+      }
     }
 
     let feedback = spend.exhausted

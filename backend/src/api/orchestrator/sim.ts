@@ -134,12 +134,12 @@ interface DemoTask extends PlannedTask {
 export function buildDemoPlan(): DemoTask[] {
   const R = AgentRole;
   return [
-    { key: "schema", role: R.Backend, title: "DB schema: contacts & deals", description: "TypeORM entities + migration for contacts and deals.", acceptance: "migration runs; tables + FKs exist", deps: [], behavior: "normal" },
-    { key: "contacts-api", role: R.Backend, title: "Contacts CRUD API", description: "NestJS module: list/create/update/delete contacts with DTO validation.", acceptance: "endpoints pass integration tests", deps: ["schema"], behavior: "provider-flaky" },
-    { key: "deals-api", role: R.Backend, title: "Deals CRUD API", description: "NestJS module for deals, linked to contacts, with pagination.", acceptance: "endpoints pass integration tests", deps: ["schema"], behavior: "normal" },
-    { key: "contacts-ui", role: R.Frontend, title: "Contacts page", description: "React page: contacts list + create form, wired to the API.", acceptance: "renders + creates a contact", deps: ["contacts-api"], behavior: "normal" },
-    { key: "deals-ui", role: R.Frontend, title: "Deals board", description: "React board of deals grouped by stage, drag to move stage.", acceptance: "renders, empty-state, moves a deal", deps: ["deals-api"], behavior: "gate-flaky" },
-    { key: "qa", role: R.Qa, title: "E2E happy path", description: "Playwright e2e: create a contact, open a deal, move a stage.", acceptance: "e2e green", deps: ["contacts-ui", "deals-ui"], behavior: "normal" },
-    { key: "security", role: R.Security, title: "Security review", description: "Audit the diff for IDOR/authz before release.", acceptance: "no confirmed high/critical findings", deps: ["qa"], behavior: "hard-fail" },
+    { key: "schema", role: R.Backend, title: "DB schema: contacts & deals", description: "TypeORM entities + migration for contacts and deals.", acceptance: "migration runs; tables + FKs exist", deps: [], complexity: 3, priority: 1, behavior: "normal" },
+    { key: "contacts-api", role: R.Backend, title: "Contacts CRUD API", description: "NestJS module: list/create/update/delete contacts with DTO validation.", acceptance: "endpoints pass integration tests", deps: ["schema"], complexity: 3, priority: 2, behavior: "provider-flaky" },
+    { key: "deals-api", role: R.Backend, title: "Deals CRUD API", description: "NestJS module for deals, linked to contacts, with pagination.", acceptance: "endpoints pass integration tests", deps: ["schema"], complexity: 3, priority: 3, behavior: "normal" },
+    { key: "contacts-ui", role: R.Frontend, title: "Contacts page", description: "React page: contacts list + create form, wired to the API.", acceptance: "renders + creates a contact", deps: ["contacts-api"], complexity: 3, priority: 4, behavior: "normal" },
+    { key: "deals-ui", role: R.Frontend, title: "Deals board", description: "React board of deals grouped by stage, drag to move stage.", acceptance: "renders, empty-state, moves a deal", deps: ["deals-api"], complexity: 4, priority: 5, behavior: "gate-flaky" },
+    { key: "qa", role: R.Qa, title: "E2E happy path", description: "Playwright e2e: create a contact, open a deal, move a stage.", acceptance: "e2e green", deps: ["contacts-ui", "deals-ui"], complexity: 2, priority: 6, behavior: "normal" },
+    { key: "security", role: R.Security, title: "Security review", description: "Audit the diff for IDOR/authz before release.", acceptance: "no confirmed high/critical findings", deps: ["qa"], complexity: 2, priority: 7, behavior: "hard-fail" },
   ];
 }

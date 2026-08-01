@@ -66,3 +66,30 @@ describe("parsePlan", () => {
     expect(() => parsePlan("total garbage")).toThrow(PlanValidationError);
   });
 });
+
+describe("parsePlan — complexity & priority", () => {
+  it("keeps a valid complexity tier and priority", () => {
+    const plan = parsePlan(
+      JSON.stringify({
+        tasks: [{ key: "a", title: "A", description: "", acceptance: "", role: "backend", deps: [], complexity: 5, priority: 3 }],
+      }),
+    );
+    expect(plan.tasks[0].complexity).toBe(5);
+    expect(plan.tasks[0].priority).toBe(3);
+  });
+
+  it("defaults a missing/invalid complexity to the moderate tier, priority to task order", () => {
+    const plan = parsePlan(
+      JSON.stringify({
+        tasks: [
+          { key: "a", title: "A", description: "", acceptance: "", role: "backend", deps: [] },
+          { key: "b", title: "B", description: "", acceptance: "", role: "backend", deps: [], complexity: 99 },
+        ],
+      }),
+    );
+    expect(plan.tasks[0].complexity).toBe(3); // default tier
+    expect(plan.tasks[0].priority).toBe(0); // index fallback
+    expect(plan.tasks[1].complexity).toBe(3); // 99 is out of range → default
+    expect(plan.tasks[1].priority).toBe(1);
+  });
+});

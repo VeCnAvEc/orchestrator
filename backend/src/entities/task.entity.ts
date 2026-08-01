@@ -48,6 +48,22 @@ export class Task {
   @Column({ type: "jsonb", default: () => "'[]'" })
   deps!: string[];
 
+  /** Planner-assigned difficulty tier (1..6); drives the task's turn/money budget. */
+  @Column({ type: "int", default: 3 })
+  complexity!: number;
+
+  /** Scheduling order within the ready set (lower runs first). */
+  @Column({ type: "int", default: 0 })
+  priority!: number;
+
+  /**
+   * Commit count on the task branch at the end of the last attempt. Auto-escalation
+   * compares this to the branch now: more commits ⇒ the attempt made real progress
+   * (grant more turns/budget), same ⇒ it was looping (don't throw money at it).
+   */
+  @Column({ type: "int", default: 0 })
+  progressCommits!: number;
+
   @Column({ type: "int", default: 0 })
   attempts!: number;
 

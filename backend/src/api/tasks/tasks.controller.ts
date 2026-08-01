@@ -1,5 +1,5 @@
-import { Body, Controller, Get, Inject, NotFoundException, Param, Post } from "@nestjs/common";
-import { IsNumber, IsOptional, Max, Min } from "class-validator";
+import { Body, Controller, Get, Inject, NotFoundException, Param, Patch, Post } from "@nestjs/common";
+import { IsInt, IsNumber, IsOptional, Max, Min } from "class-validator";
 import { OrchestratorService } from "../orchestrator/orchestrator.service";
 import { IStore, STORE } from "../store/store.interface";
 
@@ -10,6 +10,14 @@ export class RetryTaskDto {
   @Min(0)
   @Max(100)
   moreUsd?: number;
+}
+
+/** Change a task's complexity tier live (1..6) — recomputes its turn/money budget. */
+export class SetComplexityDto {
+  @IsInt()
+  @Min(1)
+  @Max(6)
+  complexity!: number;
 }
 
 @Controller("api")
@@ -29,6 +37,16 @@ export class TasksController {
     if (!(await this.store.getTask(id))) throw new NotFoundException(`task ${id} not found`);
     const { revived } = await this.orchestrator.retryTask(id, { moreUsd: dto.moreUsd });
     return { revived: revived.length, task: await this.store.getTask(id) };
+  }
+
+  /**
+   * Change a task's complexity tier on the fly. Takes effect on the task's next run
+   * (bigger tier ⇒ more turns + a higher money cap). Does not interrupt a running attempt.
+   */
+  @Patch("tasks/:id/complexity")
+  async setComplexity(@Param("id") id: string, @Body() dto: SetComplexityDto) {
+    if (!(await this.store.getTask(id))) throw new NotFoundException(`task ${id} not found`);
+    return this.store.patchTask(id, { complexity: dto.complexity });
   }
 
   @Get("tasks/:id")

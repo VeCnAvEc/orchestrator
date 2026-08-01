@@ -68,12 +68,15 @@ const TERMINAL = new Set<TaskStatus>([TaskStatus.Done, TaskStatus.Failed]);
  */
 export function readyTasks(tasks: DagTask[]): DagTask[] {
   const byId = new Map(tasks.map((t) => [t.id, t]));
-  return tasks.filter((t) => {
-    if (t.status !== TaskStatus.Planned && t.status !== TaskStatus.Queued) {
-      return false;
-    }
-    return t.deps.every((d) => byId.get(d)?.status === TaskStatus.Done);
-  });
+  return tasks
+    .filter((t) => {
+      if (t.status !== TaskStatus.Planned && t.status !== TaskStatus.Queued) {
+        return false;
+      }
+      return t.deps.every((d) => byId.get(d)?.status === TaskStatus.Done);
+    })
+    // Lower priority number runs first; tasks without a priority keep their natural order.
+    .sort((a, b) => (a.priority ?? Number.MAX_SAFE_INTEGER) - (b.priority ?? Number.MAX_SAFE_INTEGER));
 }
 
 /** Tasks that can never run because a dependency (transitively) failed. */

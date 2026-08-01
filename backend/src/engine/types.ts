@@ -9,6 +9,10 @@ export interface PlannedTask {
   role: AgentRole;
   /** Keys of tasks this one depends on. */
   deps: string[];
+  /** Difficulty tier (1..6) the planner assigned — drives the task's turn/money budget. */
+  complexity: import("./complexity").Complexity;
+  /** Scheduling order: lower runs first within the set of ready tasks. */
+  priority: number;
 }
 
 export interface Plan {
@@ -34,6 +38,8 @@ export interface DagTask {
   id: string;
   deps: string[];
   status: TaskStatus;
+  /** Scheduling order within the ready set (lower first); optional for callers that don't sort. */
+  priority?: number;
 }
 
 /** Budgets applied to a task (from manifest role power / env defaults). */
