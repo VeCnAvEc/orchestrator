@@ -3,6 +3,7 @@ import { LiveProvider, useLive } from "./live";
 import CredentialsPage from "./pages/CredentialsPage";
 import ProjectsPage from "./pages/ProjectsPage";
 import RunDetailPage from "./pages/RunDetailPage";
+import SkillsPage from "./pages/SkillsPage";
 import TasksPage from "./pages/TasksPage";
 import { ConnDot } from "./ui";
 
@@ -16,6 +17,9 @@ function TopBar() {
           <span className="font-semibold">BOS Orchestrator</span>
         </Link>
         <div className="flex items-center gap-4">
+          <Link to="/skills" className="text-sm text-slate-400 hover:text-slate-200">
+            Skills
+          </Link>
           <Link to="/credentials" className="text-sm text-slate-400 hover:text-slate-200">
             Credentials
           </Link>
@@ -34,6 +38,7 @@ export default function App() {
         <main>
           <Routes>
             <Route path="/" element={<ProjectsPage />} />
+            <Route path="/skills" element={<SkillsPage />} />
             <Route path="/credentials" element={<CredentialsPage />} />
             <Route path="/projects/:id" element={<TasksPage />} />
             <Route path="/projects/:id/tasks/:taskId" element={<RunDetailPage />} />

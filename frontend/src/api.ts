@@ -69,6 +69,20 @@ export const api = {
     return send<Task>(`/api/tasks/${taskId}/complexity`, "PATCH", { complexity });
   },
 
+  // ── Skills (agents/skills/*.md) ───────────────────────────
+  async listSkills(): Promise<{ name: string; bytes: number; roles: string[] }[]> {
+    return get("/api/skills");
+  },
+  async getSkill(name: string): Promise<{ name: string; content: string }> {
+    return get(`/api/skills/${encodeURIComponent(name)}`);
+  },
+  async upsertSkill(name: string, content: string): Promise<{ name: string; content: string }> {
+    return send(`/api/skills/${encodeURIComponent(name)}`, "PUT", { content });
+  },
+  async deleteSkill(name: string): Promise<void> {
+    await fetch(`/api/skills/${encodeURIComponent(name)}`, { method: "DELETE" });
+  },
+
   /** Revive every failed task of a project. */
   async retryFailed(projectId: string, moreUsd?: number): Promise<{ revived: number }> {
     return send(`/api/projects/${projectId}/retry-failed`, "POST", moreUsd === undefined ? {} : { moreUsd });
