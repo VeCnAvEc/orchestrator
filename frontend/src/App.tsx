@@ -13,8 +13,8 @@ function TopBar() {
     <header className="sticky top-0 z-40 border-b border-slate-800 bg-slate-950/80 backdrop-blur">
       <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-3">
         <Link to="/" className="flex items-center gap-2">
-          <span className="grid h-7 w-7 place-items-center rounded-lg bg-emerald-500 font-bold text-slate-950">B</span>
-          <span className="font-semibold">BOS Orchestrator</span>
+          <span className="grid h-7 w-7 place-items-center rounded-lg bg-emerald-500 font-bold text-slate-950">V</span>
+          <span className="font-semibold">vecnavec Orchestrator</span>
         </Link>
         <div className="flex items-center gap-4">
           <Link to="/skills" className="text-sm text-slate-400 hover:text-slate-200">

@@ -51,7 +51,7 @@ async function submitSpec(name: string, spec: string): Promise<string> {
 
 bot.command("start", (ctx) =>
   ctx.reply(
-    "BOS Orchestrator bot. Send me a spec (TZ) as a message, or upload a .md file, and I'll plan + build it. Your Telegram id must be allowlisted.",
+    "vecnavec Orchestrator bot. Send me a spec (TZ) as a message, or upload a .md file, and I'll plan + build it. Your Telegram id must be allowlisted.",
   ),
 );
 

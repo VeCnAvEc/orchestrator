@@ -16,8 +16,8 @@ import { CheckStage, GateStage } from "../../engine/gate";
  * `git worktree add -b task/x <path> main` needs `main` to exist.
  */
 
-const GIT_NAME = "BOS Orchestrator";
-const GIT_EMAIL = "orchestrator@bos.local";
+const GIT_NAME = "vecnavec Orchestrator";
+const GIT_EMAIL = "orchestrator@vecnavec.local";
 
 /** Spec-driven artifacts live in the target repo, next to the code they govern. */
 export const SPEC_DIR = "spec";
@@ -80,7 +80,7 @@ export async function ensureProjectRepo(
 
   await writeFile(
     join(repoDir, "README.md"),
-    `# ${name}\n\nBuilt by the BOS orchestrator from this spec.\n\n---\n\n${spec}\n`,
+    `# ${name}\n\nBuilt by the vecnavec Orchestrator from this spec.\n\n---\n\n${spec}\n`,
     "utf8",
   );
   await writeFile(join(repoDir, ".gitignore"), "node_modules/\ndist/\nbuild/\n.env\n*.log\n", "utf8");
