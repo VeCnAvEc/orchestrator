@@ -19,7 +19,7 @@
       "docker\\s+(rm|rmi|system\\s+prune)",
       "shutdown|reboot|mkfs|dd\\s+if=",
       "ANTHROPIC_API_KEY",
-      ">\\s*/dev/(sd|nvme|null.*&)",
+      ">\\s*/dev/(sd|nvme|hd|vd)[a-z0-9]",
       "chmod\\s+-R\\s+777\\s+/"
     ]
   },

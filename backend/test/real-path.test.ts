@@ -251,6 +251,23 @@ describe("denylist hook (PreToolUse)", () => {
     expect(r.stderr).toBe("");
   });
 
+  // Regression: the raw-device pattern used to be `>\s*/dev/(sd|nvme|null.*&)`, whose
+  // greedy `null.*&` matched the everyday `> /dev/null 2>&1` idiom (the `&` in `2>&1`)
+  // and blocked it — agents burned whole runs fighting the hook. Silencing output is safe.
+  it("allows redirecting output to /dev/null (including 2>&1 and backgrounding)", async () => {
+    for (const command of ["npm run build > /dev/null 2>&1", "server & echo up > /dev/null &", "tsc 2>&1 | tee log"]) {
+      const r = await runHook({ tool_name: "Bash", tool_input: { command } });
+      expect(r.code, command).toBe(0);
+    }
+  });
+
+  it("still blocks writing to a raw block device", async () => {
+    for (const command of ["echo x > /dev/sda", "cp a b > /dev/nvme0n1"]) {
+      const r = await runHook({ tool_name: "Bash", tool_input: { command } });
+      expect(r.code, command).toBe(2);
+    }
+  });
+
   it("ignores non-Bash payloads instead of blocking them", async () => {
     const r = await runHook({ tool_name: "Read", tool_input: { file_path: "/etc/hosts" } });
     expect(r.code).toBe(0);
