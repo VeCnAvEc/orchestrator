@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ClaudeAgent, RealGate, RealWorktree, planWithAgent } from "../src/api/orchestrator/claude-runner";
 import {
   branchSummary,
+  depsKey,
   ensureProjectRepo,
   linkWorktreeDeps,
   resolveGateStages,
@@ -327,6 +328,27 @@ describe("mergeWorktree conflict handling", () => {
     await mergeWorktree(repoDir, c);
     expect((await git(["show", "main:shared.txt"], repoDir)).stdout).toContain("plus C");
   });
+
+  // Bug 0b: a merge must leave the base working tree materialized on disk, even if a previous op
+  // left tracked files deleted from the working dir — otherwise the repo looks empty in an editor.
+  it("materializes the base working tree after a merge (restores files deleted on disk)", async () => {
+    const repoDir = await initRepo(); // has committed shared.txt
+    const wt = await createWorktree(repoDir, "clean-merge", "main");
+    await writeFile(join(wt.path, "added.txt"), "new work\n", "utf8");
+    await git(["add", "-A"], wt.path);
+    await git(["commit", "-m", "add file"], wt.path);
+
+    // Simulate the de-sync: delete a tracked file from the MAIN working tree (still in HEAD/index).
+    await rm(join(repoDir, "shared.txt"));
+    expect(existsSync(join(repoDir, "shared.txt"))).toBe(false);
+
+    await mergeWorktree(repoDir, wt);
+
+    // The merged file landed AND the deleted one was restored; the tree is clean again.
+    expect(existsSync(join(repoDir, "added.txt"))).toBe(true);
+    expect(existsSync(join(repoDir, "shared.txt"))).toBe(true);
+    expect((await git(["status", "--porcelain"], repoDir)).stdout.trim()).toBe("");
+  });
 });
 
 /**
@@ -397,5 +419,30 @@ describe("worktree dependency sharing", () => {
     await mkdir(wtPath, { recursive: true });
     await linkWorktreeDeps(repoDir, wtPath);
     expect(existsSync(join(wtPath, "node_modules"))).toBe(false);
+  });
+
+  // Bug 0a: the deps hash must react to a WORKSPACE sub-package's package.json, not just root,
+  // or a dep added to frontend/ never triggers a reinstall and the shared node_modules goes stale.
+  it("deps key changes when a workspace sub-package's package.json changes", async () => {
+    const repoDir = join(workspace, "ws-repo");
+    await mkdir(join(repoDir, "frontend"), { recursive: true });
+    await writeFile(
+      join(repoDir, "package.json"),
+      JSON.stringify({ name: "root", private: true, workspaces: ["backend", "frontend"] }),
+      "utf8",
+    );
+    await mkdir(join(repoDir, "backend"), { recursive: true });
+    await writeFile(join(repoDir, "backend", "package.json"), JSON.stringify({ name: "backend" }), "utf8");
+    await writeFile(join(repoDir, "frontend", "package.json"), JSON.stringify({ name: "frontend", dependencies: {} }), "utf8");
+
+    const before = await depsKey(repoDir);
+    // add a dep to the FRONTEND sub-package only — root package.json is untouched
+    await writeFile(
+      join(repoDir, "frontend", "package.json"),
+      JSON.stringify({ name: "frontend", dependencies: { react: "^19.0.0" } }),
+      "utf8",
+    );
+    const after = await depsKey(repoDir);
+    expect(after).not.toBe(before);
   });
 });

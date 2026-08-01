@@ -103,6 +103,11 @@ export async function mergeWorktree(repoDir: string, wt: Worktree): Promise<void
       `git merge of ${wt.branch} into ${wt.base} conflicted (aborted): ${(merge.stderr || merge.stdout).trim()}`,
     );
   }
+  // Force the base working tree to match HEAD on disk (bug 0b). `git checkout <base>` above is a
+  // no-op when already on <base> and does NOT restore tracked files a previous op left deleted,
+  // so between tasks the tree could show every file as deleted (`git status` D) even though HEAD
+  // has them — the repo looked empty in an editor. Restoring from the index keeps it browsable.
+  await git(["checkout", "--", "."], repoDir);
 }
 
 /**

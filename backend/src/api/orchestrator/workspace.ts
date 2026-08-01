@@ -1,4 +1,4 @@
-import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -359,11 +359,48 @@ export async function linkWorktreeDeps(repoDir: string, worktreePath: string): P
   }
 }
 
-async function depsKey(repoDir: string): Promise<string> {
+/**
+ * Every package.json whose change should trigger a reinstall: the root, the lockfile, AND
+ * each npm-workspace member's package.json. Hashing only the root missed deps added to a
+ * sub-package (e.g. frontend/package.json), leaving the shared node_modules stale (bug 0a).
+ */
+async function depsManifestFiles(repoDir: string): Promise<string[]> {
+  const files = ["package.json", "package-lock.json"];
+  try {
+    const root = JSON.parse(await readFile(join(repoDir, "package.json"), "utf8")) as {
+      workspaces?: string[] | { packages?: string[] };
+    };
+    const globs = Array.isArray(root.workspaces)
+      ? root.workspaces
+      : Array.isArray(root.workspaces?.packages)
+        ? (root.workspaces?.packages ?? [])
+        : [];
+    for (const entry of globs) {
+      if (entry.includes("*")) {
+        // single-level glob like "packages/*": list the base dir's subdirectories
+        const base = entry.replace(/[/\\]\*+$/, "");
+        try {
+          for (const d of await readdir(join(repoDir, base), { withFileTypes: true })) {
+            if (d.isDirectory()) files.push(join(base, d.name, "package.json"));
+          }
+        } catch {
+          /* base dir missing yet */
+        }
+      } else {
+        files.push(join(entry, "package.json"));
+      }
+    }
+  } catch {
+    /* no/invalid root package.json — fall back to root + lockfile only */
+  }
+  return files;
+}
+
+export async function depsKey(repoDir: string): Promise<string> {
   const h = createHash("sha1");
-  for (const f of ["package.json", "package-lock.json"]) {
+  for (const f of await depsManifestFiles(repoDir)) {
     try {
-      h.update(await readFile(join(repoDir, f), "utf8"));
+      h.update(`${f}\0${await readFile(join(repoDir, f), "utf8")}\0`);
     } catch {
       /* file absent — folded into the hash as "missing" */
     }

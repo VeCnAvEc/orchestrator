@@ -8,6 +8,26 @@
 > These features target the **orchestrator app itself** (NestJS backend + React frontend),
 > not any target project it builds.
 
+## 0. BUGS — fix these FIRST (found during the first full Dota run, 2026-08-01)
+
+### 0a. Worktree dep provisioning misses npm-workspace sub-packages
+`ensureRepoDeps` (backend/src/api/orchestrator/workspace.ts) hashes only the ROOT
+`package.json` + `package-lock.json` to decide whether to re-install. In an npm workspace the
+target project builds, dependencies added to a sub-package (e.g. `frontend/package.json`) do
+NOT change the root hash, so the main repo's `node_modules` goes stale and never gets the new
+deps. It didn't break the run (agents install in their own worktrees), but any direct/gate run
+in the main repo fails with "Cannot find module …". **Fix:** include every workspace
+sub-package's package.json in the hash (or just always run `npm install`, letting npm's own
+up-to-date check no-op) so the shared node_modules stays complete.
+
+### 0b. Merge cycle leaves the main working tree de-synced from HEAD
+After merges, `workspace/<id>` often has HEAD at main with all files committed, but the working
+tree on disk shows them as deleted (`git status` → `D`), so opening the repo in an editor shows
+almost nothing. Code is always safe in git; it's cosmetic + confusing. `mergeWorktree` does
+`git checkout <base>` then merge, and between tasks the tree is left emptied. **Fix:** ensure the
+merge cycle leaves the main working tree populated at `main` (e.g. a `git checkout -- .` /
+`git restore` after the merge, or don't leave the tree in a checked-out-but-empty state).
+
 ## 1. Per-task prompt list on the frontend (with cost)
 On a task, show the list of **prompts that were sent for that task** (one per attempt/run).
 - Each prompt shows its **final cost** once its run is completed.
@@ -49,11 +69,110 @@ Everything must update **live** — the user should see a task move from **in pr
 audit and make sure ALL relevant transitions (task status, run start/finish, prompt cost,
 project progress) push live and the UI animates them.
 
+## 9. Raise a project's budget on the fly (in the project)
+Be able to **increase a project's money budget live, from inside the project** (UI control +
+API). Today there is no lever: `PATCH /:id/policy` only toggles `allowPush`, and the dispatch
+gate hard-blocks on `spentMicroUsd >= budgetMicroUsd` (orchestrator.service.ts ~line 479);
+`retry-failed { moreUsd }` only boosts **per-task** budget, not the project cap — so a project
+that exhausts its budget cannot be continued through the API.
+- Backend: extend `PATCH /:id/policy` (or a new endpoint) to accept `budgetUsd` and update
+  `project.budgetMicroUsd`; after raising it, budget-stopped tasks should be resumable
+  (`resume` / `retry-failed`) and continue from their preserved branches.
+- Frontend: a "raise budget" control on the project (with the current spend vs budget shown).
+- Discovered 2026-08-01 while testing the Dota run against a $25 cap.
+
 ## 8. Rebrand: remove all "BOS", use "vecnavec Orchestrator"
 Remove **every** "BOS" mention across the app and replace with the nickname
 **"vecnavec Orchestrator"** — UI titles/headers, page `<title>`, README/docs where user-facing,
 env/service names where they surface to the user, Telegram messages, etc. Do a full sweep
 (`grep -ri "bos"`), keep code identifiers sane, but no "BOS" visible anywhere to the user.
+
+## 10. Task priority numbers, complexity tiers, and an honest budget estimate
+Give every task a **priority number** and a planner-assigned **complexity**, and have the
+planner produce a **strict upfront cost estimate** for the whole project.
+
+- **Priority number per task** — an explicit order that decides *when* a task moves into
+  in-progress and starts running. Surfaced on the board (the number next to each task). It
+  drives scheduling within what the DAG dependencies allow (deps still gate readiness; the
+  priority orders the ready set).
+- **Complexity per task (fine-grained)** — 3 levels (simple/medium/hard) are too coarse and
+  make the budget estimate abstract. Use a **finer scale** so summing task costs gives a real
+  number. Proposed **6-tier** scale (calibrate the dollar figures when we build), each tier
+  mapping to a concrete per-task allowance:
+  | tier | name | per-task budget |
+  |------|------|-----------------|
+  | 1 | trivial | $2 |
+  | 2 | small | $4 |
+  | 3 | moderate (base) | **$8** |
+  | 4 | large | $16 |
+  | 5 | complex | $28 |
+  | 6 | very complex | $44 |
+  (Prefer this over a free-form number — a bounded tier→dollar map keeps estimates
+  reproducible. A numeric 1–10 with a formula is an acceptable alternative if we'd rather
+  interpolate.) The planner assigns the tier; the tier decides the grant, so hard tasks get
+  their extra allowance and don't fail on the per-task cap the way the Dota migration did.
+  **The tier must also scale `maxTurns`, not just dollars** — in the Dota run both the
+  migration and the "Routing/layout" task were turn-bound (hit the 80-turn cap and had to
+  resume across attempts, which is costly); a complex tier should raise the per-run turn
+  budget too so a big task can finish in one attempt.
+- **Honest project cost estimate** — before/at planning, the planner sums the estimated cost
+  of ALL tasks (base + complexity extras) and tells us plainly: "all tasks may cost ~$N, your
+  budget is $M." It must be **strict and honest — no sycophancy / no sugar-coating** ("не
+  лижет жопу"): if the budget looks short, say so directly. But it is a **warning only** — it
+  must NOT block or throttle execution; tasks still run, we just go in informed.
+- Discovered 2026-08-01: the Dota run hit the per-task cap ($4) on a hard migration and the
+  project cap with no upfront cost visibility.
+
+## 11. Planner should maximize parallelism of independent branches
+Observed 2026-08-01 on the Dota run: with AGENT_CONCURRENCY=2 only ONE task ran for long
+stretches because the planner chained backend endpoints into a near-linear dependency chain
+(each endpoint depends on the previous), and the frontend/qa tasks depended on the whole
+backend. Concurrency is a ceiling, not a floor — a chain-shaped DAG wastes it.
+- Instruct the planner to only add a dependency that is REAL (a task needs another's output),
+  and to keep independent branches (e.g. backend API vs frontend scaffolding, unrelated
+  endpoints) parallel so the ready-set is usually ≥ the concurrency cap.
+- Optionally: a post-plan check that warns when the critical path is much longer than
+  tasks/concurrency (i.e. the plan is more serial than it needs to be).
+
+## 12. Speed: scoped gate, model-by-tier, and caching
+Observed 2026-08-01: the Dota run is slow not because of code volume but because every
+attempt re-runs the FULL gate (typecheck/lint/test/build over the whole project) and each
+task is a real agentic loop (100–350 events) run mostly serially. Levers:
+- **Scoped gate** — run only the tests/build affected by the task's diff, not the whole
+  suite every attempt (the single biggest per-attempt cost).
+- **Model by complexity tier** — trivial/small tasks on a fast cheap model (haiku),
+  complex ones on sonnet/opus. The complexity tier from #10 already gives the signal.
+- **Cache typecheck/build** between attempts of the same task (incremental tsc, vite cache).
+- Combined with #11 (parallelism) this is where most of the wall-clock savings are.
+
+## 13. Give `fable` a role + add a `designer` role for stronger UI
+Requested 2026-08-02. `fable` (claude-fable-5) is currently unused; try it where its strengths
+fit — NOT as a cheap tier (it's ~2x price and often rate-limited, see the fable memory note).
+- **planner** — try fable as the planner model (it may plan/structure well).
+- **NEW `designer` role** — the first Dota build's UI came out weak; add a dedicated design role
+  (owns look & feel, layout, design tokens, component polish, responsive/theming) and try fable
+  on it. Wire it into the manifest (skills/rights/power), the planner (so it emits designer
+  tasks), and the role router. This is both a new role AND a fable experiment.
+- **security** — maybe try fable here too, BUT unclear whether it gets rate-limited/blocked on
+  security-type prompts; treat as experimental and fall back to opus if it stalls.
+- Keep it experimental: measure quality vs cost/rate-limits per role before committing.
+
+## 14. "Human-required" task lane (things the agent physically cannot do)
+Requested 2026-08-02. Some tasks an AI simply cannot complete itself and must hand to the
+operator — e.g. for a social-network project: create a bot and obtain its token, get developer
+access on developer.facebook.com, request Meta's permissions/app review for release, verify a
+domain, add a payment method, complete OAuth consent screens, upload to an app store, etc.
+- **New status/lane** (a new board tab, e.g. "Needs you" / blocked-on-human) where such tasks
+  land instead of failing or looping. They do NOT count against the agent's retry/budget.
+- The **planner** flags a task as human-required when it needs an external credential/access/
+  approval the agent can't obtain; OR an agent can escalate a task to this lane at runtime when
+  it hits such a wall (e.g. "needs FACEBOOK_APP_TOKEN").
+- Each such task shows **clear instructions**: exactly what to do, where (the URL/portal), and
+  what to paste back (the token/credential) — which then flows via the credentials system (see
+  the existing secrets/credentials feature) so dependent tasks unblock.
+- Dependents stay blocked (not failed) until the human provides what's needed, then resume.
+- This is what lets the orchestrator build things like a real Telegram/Facebook app end to end:
+  it does everything it can, and cleanly parks the few steps only a human can perform.
 
 ---
 ### Notes for when we start
