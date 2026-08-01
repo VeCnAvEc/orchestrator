@@ -323,3 +323,44 @@ describe("mergeWorktree conflict handling", () => {
     expect((await git(["show", "main:shared.txt"], repoDir)).stdout).toContain("plus C");
   });
 });
+
+/**
+ * Regression: a crash (e.g. power loss) leaves a task's worktree registered AND on disk,
+ * still holding `task/<id>` checked out. createWorktree used to fail with
+ * "'task/<id>' is already checked out at <stale-path>" on every retry, burning the task.
+ * It now self-heals: it removes the stale worktree (keeping the branch) and resumes.
+ */
+describe("createWorktree crash-safety", () => {
+  async function initRepo(): Promise<string> {
+    const repoDir = join(workspace, "repo");
+    await git(["init", "-b", "main", repoDir], workspace);
+    await git(["config", "user.email", "t@example.com"], repoDir);
+    await git(["config", "user.name", "T"], repoDir);
+    await writeFile(join(repoDir, "f.txt"), "base\n", "utf8");
+    await git(["add", "-A"], repoDir);
+    await git(["commit", "-m", "base"], repoDir);
+    return repoDir;
+  }
+
+  it("recreates a worktree for a task whose previous worktree was left behind by a crash", async () => {
+    const repoDir = await initRepo();
+    const id = "crash-task";
+
+    // First attempt: a worktree with a commit (the cut-off progress on task/crash-task).
+    const first = await createWorktree(repoDir, id);
+    expect(first.resumed).toBe(false);
+    await writeFile(join(first.path, "progress.txt"), "half done\n", "utf8");
+    await git(["add", "-A"], first.path);
+    await git(["commit", "-m", "wip"], first.path);
+
+    // Simulate a crash: the worktree stays registered and on disk (NOT destroyed).
+    expect((await git(["worktree", "add", first.path.replace(id, "dup"), `task/${id}`], repoDir)).code)
+      .toBe(128); // sanity: the branch really is checked out and blocks a naive re-add
+
+    // Next attempt self-heals and resumes the branch (its commit survives).
+    const second = await createWorktree(repoDir, id);
+    expect(second.resumed).toBe(true);
+    expect(existsSync(join(second.path, "progress.txt"))).toBe(true);
+    expect((await git(["log", "--oneline"], second.path)).stdout).toContain("wip");
+  });
+});

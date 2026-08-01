@@ -56,6 +56,22 @@ export async function createWorktree(
   base = "main",
 ): Promise<Worktree> {
   const branch = `task/${taskId}`;
+
+  // Self-heal stale worktrees for this task before adding a new one. A crash (e.g. power
+  // loss) can leave an earlier worktree registered AND still on disk, holding `branch`
+  // checked out — then `git worktree add <branch>` fails with
+  // "fatal: '<branch>' is already checked out at <stale-path>" and every retry repeats it.
+  // Remove the stale worktree (registration + dir) but KEEP the branch, so cut-off work
+  // still resumes. Recovery does this at boot too, but doing it here makes creation
+  // crash-safe on its own (Windows can leave the boot cleanup unable to remove a locked dir).
+  for (const p of await listWorktrees(repoDir).catch(() => [] as string[])) {
+    if (p.endsWith(`/${taskId}`) || p.endsWith(`\\${taskId}`)) {
+      await git(["worktree", "remove", "--force", p], repoDir);
+      await rm(p, { recursive: true, force: true }).catch(() => undefined);
+    }
+  }
+  await git(["worktree", "prune"], repoDir);
+
   const parent = await mkdtemp(join(tmpdir(), "bos-wt-"));
   const path = join(parent, taskId);
 
