@@ -60,7 +60,8 @@
       "promptPath": "roles/backend.md",
       "skills": [
         "backend",
-        "database"
+        "database",
+        "blockchain"
       ],
       "rights": {
         "tools": [
@@ -101,7 +102,8 @@
       "description": "Implements frontend tasks: React + Vite + Tailwind + Framer Motion components, pages, state, API wiring.",
       "promptPath": "roles/frontend.md",
       "skills": [
-        "frontend"
+        "frontend",
+        "blockchain"
       ],
       "rights": {
         "tools": [
@@ -182,7 +184,8 @@
       "skills": [
         "testing",
         "backend",
-        "frontend"
+        "frontend",
+        "blockchain"
       ],
       "rights": {
         "tools": [
@@ -222,7 +225,8 @@
       "description": "Audits a diff before merge against the security skill. Reports confirmed vs suspected findings; may block a merge. Does not ship features.",
       "promptPath": "roles/security.md",
       "skills": [
-        "security"
+        "security",
+        "blockchain"
       ],
       "rights": {
         "tools": [
