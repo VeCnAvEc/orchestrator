@@ -7,7 +7,15 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ClaudeAgent, RealGate, RealWorktree, planWithAgent } from "../src/api/orchestrator/claude-runner";
 import { branchSummary, ensureProjectRepo, resolveGateStages } from "../src/api/orchestrator/workspace";
 import { executeTask } from "../src/engine/supervisor";
-import { git, listWorktrees, pruneTaskWorktree } from "../src/driver/worktree";
+import {
+  createWorktree,
+  destroyWorktree,
+  git,
+  listWorktrees,
+  mergeWorktree,
+  pruneTaskWorktree,
+} from "../src/driver/worktree";
+import { existsSync as fsExists } from "node:fs";
 import { Budgets } from "../src/engine/types";
 
 /**
@@ -246,5 +254,55 @@ describe("denylist hook (PreToolUse)", () => {
   it("ignores non-Bash payloads instead of blocking them", async () => {
     const r = await runHook({ tool_name: "Read", tool_input: { file_path: "/etc/hosts" } });
     expect(r.code).toBe(0);
+  });
+});
+
+/**
+ * Regression: a conflicting merge must NOT poison the shared repo. One task's branch
+ * conflicting on a shared file used to leave `main` half-merged (MERGE_HEAD set), and
+ * every later task then failed `git checkout main` with "resolve your current index
+ * first" — one conflict took the whole project down. mergeWorktree now aborts the
+ * conflicted merge so the base stays clean and the task can retry from the updated base.
+ */
+describe("mergeWorktree conflict handling", () => {
+  async function initRepo(): Promise<string> {
+    const repoDir = join(workspace, "repo");
+    await git(["init", "-b", "main", repoDir], workspace);
+    await git(["config", "user.email", "t@example.com"], repoDir);
+    await git(["config", "user.name", "T"], repoDir);
+    await writeFile(join(repoDir, "shared.txt"), "base\n", "utf8");
+    await git(["add", "-A"], repoDir);
+    await git(["commit", "-m", "base"], repoDir);
+    return repoDir;
+  }
+  async function branchWith(repoDir: string, taskId: string, content: string) {
+    const wt = await createWorktree(repoDir, taskId, "main");
+    await writeFile(join(wt.path, "shared.txt"), content, "utf8");
+    await git(["add", "-A"], wt.path);
+    await git(["commit", "-m", `task ${taskId}`], wt.path);
+    return wt;
+  }
+
+  it("aborts a conflicting merge, leaves the base clean, and lets later merges succeed", async () => {
+    const repoDir = await initRepo();
+    const a = await branchWith(repoDir, "conf-a", "from A\n");
+    const b = await branchWith(repoDir, "conf-b", "from B\n"); // conflicts with A on shared.txt
+
+    // First merge lands cleanly.
+    await mergeWorktree(repoDir, a);
+    expect((await git(["show", "main:shared.txt"], repoDir)).stdout).toContain("from A");
+
+    // Second merge conflicts — it must throw AND not poison the repo.
+    await expect(mergeWorktree(repoDir, b)).rejects.toThrow(/conflict/i);
+    expect(fsExists(join(repoDir, ".git", "MERGE_HEAD"))).toBe(false);
+    // The base is checkoutable and clean — the poison symptom is gone.
+    expect((await git(["checkout", "main"], repoDir)).code).toBe(0);
+    expect((await git(["status", "--porcelain"], repoDir)).stdout.trim()).toBe("");
+
+    // The caller destroys the rejected branch; a fresh, non-conflicting task still merges.
+    await destroyWorktree(repoDir, b);
+    const c = await branchWith(repoDir, "conf-c", "from A\nplus C\n"); // branches off updated main
+    await mergeWorktree(repoDir, c);
+    expect((await git(["show", "main:shared.txt"], repoDir)).stdout).toContain("plus C");
   });
 });

@@ -74,10 +74,19 @@ export async function createWorktree(
 /** Merge a passing worktree branch back into base (no-ff, so history shows the task). */
 export async function mergeWorktree(repoDir: string, wt: Worktree): Promise<void> {
   await gitOrThrow(["checkout", wt.base], repoDir);
-  await gitOrThrow(
-    ["merge", "--no-ff", "-m", `task ${wt.taskId}`, wt.branch],
-    repoDir,
-  );
+  const merge = await git(["merge", "--no-ff", "-m", `task ${wt.taskId}`, wt.branch], repoDir);
+  if (merge.code !== 0) {
+    // A conflicting (or otherwise failed) merge leaves the base working tree half-merged
+    // with MERGE_HEAD set. Without aborting, EVERY later checkout/merge in this shared
+    // repo fails with "you need to resolve your current index first" — one conflict
+    // poisons the whole project. Abort to restore a clean base, then surface the conflict
+    // so the task retries: the caller destroys the branch, and the next attempt branches
+    // from the now-updated base (which holds the other task's files) and adapts to them.
+    await git(["merge", "--abort"], repoDir);
+    throw new Error(
+      `git merge of ${wt.branch} into ${wt.base} conflicted (aborted): ${(merge.stderr || merge.stdout).trim()}`,
+    );
+  }
 }
 
 /**
