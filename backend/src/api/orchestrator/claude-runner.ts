@@ -16,7 +16,7 @@ import { buildPlannerPrompt, parsePlan } from "../../engine/planner";
 import { Plan, PlanMode } from "../../engine/types";
 import { AgentRole } from "../../entities/enums";
 import { roleProfile } from "../../common/manifest";
-import { resolveGateStages } from "./workspace";
+import { provisionWorktreeDeps, resolveGateStages } from "./workspace";
 
 /**
  * Production adapters that back the engine's ports with the REAL `claude` CLI
@@ -125,7 +125,13 @@ export class RealWorktree implements WorktreePort {
     private readonly base = "main",
   ) {}
   create(taskId: string): Promise<Worktree> {
-    return withRepoLock(this.repoDir, () => createWorktree(this.repoDir, taskId, this.base));
+    return withRepoLock(this.repoDir, async () => {
+      const wt = await createWorktree(this.repoDir, taskId, this.base);
+      // Share the project's node_modules into the worktree so the agent builds against
+      // installed deps instead of burning its turn budget on `npm install`.
+      await provisionWorktreeDeps(this.repoDir, wt.path);
+      return wt;
+    });
   }
   merge(wt: Worktree): Promise<void> {
     return withRepoLock(this.repoDir, () => mergeWorktree(this.repoDir, wt));

@@ -1,5 +1,7 @@
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { git } from "../../driver/worktree";
 import { CheckStage, GateStage } from "../../engine/gate";
@@ -325,4 +327,82 @@ export async function resolveGateStages(cwd: string, base: string): Promise<Gate
     if (scripts[name]) stages.push({ name, command: "npm", args: ["run", "--silent", name] });
   }
   return stages;
+}
+
+/**
+ * Dependency provisioning for worktrees.
+ *
+ * Git worktrees do not share node_modules, and the gate runs the repo's own npm scripts
+ * (typecheck/lint/test/build). Without provisioning, a fresh worktree has no deps, so the
+ * agent burns its whole turn budget on `npm install` (and npm-workspace confusion) before
+ * it can build — the "migration hits max_turns" pathology we observed. We install ONCE in
+ * the project's main repo and junction that node_modules into each worktree.
+ *
+ * `--no-package-lock` keeps the install from dirtying the main working tree (node_modules is
+ * gitignored, package-lock is not). The install re-runs only when package.json / lockfile
+ * change, tracked by a hashed marker under .git. Called under the repo's single-writer lock,
+ * so installs never race.
+ */
+export async function provisionWorktreeDeps(repoDir: string, worktreePath: string): Promise<void> {
+  if (!existsSync(join(repoDir, "package.json"))) return; // nothing to install yet
+  await ensureRepoDeps(repoDir);
+  await linkWorktreeDeps(repoDir, worktreePath);
+}
+
+/** Share the main repo's node_modules into a worktree via a junction (no copy, gitignored). */
+export async function linkWorktreeDeps(repoDir: string, worktreePath: string): Promise<void> {
+  const src = join(repoDir, "node_modules");
+  const dst = join(worktreePath, "node_modules");
+  if (existsSync(src) && !existsSync(dst)) {
+    // "junction" needs no admin rights on Windows and behaves like a dir symlink elsewhere.
+    await symlink(src, dst, "junction").catch(() => undefined);
+  }
+}
+
+async function depsKey(repoDir: string): Promise<string> {
+  const h = createHash("sha1");
+  for (const f of ["package.json", "package-lock.json"]) {
+    try {
+      h.update(await readFile(join(repoDir, f), "utf8"));
+    } catch {
+      /* file absent — folded into the hash as "missing" */
+    }
+  }
+  return h.digest("hex");
+}
+
+/** Install deps in the main repo once, and again whenever package.json / lockfile change. */
+async function ensureRepoDeps(repoDir: string): Promise<void> {
+  const nodeModules = join(repoDir, "node_modules");
+  const marker = join(repoDir, ".git", "bos-deps.sha1");
+  const key = await depsKey(repoDir);
+  let prev = "";
+  try {
+    prev = (await readFile(marker, "utf8")).trim();
+  } catch {
+    /* first install */
+  }
+  if (existsSync(nodeModules) && prev === key) return; // up to date
+  await npmInstall(repoDir);
+  await writeFile(marker, key, "utf8").catch(() => undefined);
+}
+
+function npmInstall(cwd: string, timeoutMs = 8 * 60_000): Promise<void> {
+  return new Promise((resolve) => {
+    // npm on Windows is a .cmd shim, so it must go through a shell; the argv is tiny here
+    // (unlike the agent driver) so there is no command-line-length concern.
+    const npm = process.platform === "win32" ? "npm.cmd" : "npm";
+    const child = spawn(npm, ["install", "--no-package-lock", "--no-audit", "--no-fund"], {
+      cwd,
+      windowsHide: true,
+      shell: process.platform === "win32",
+    });
+    const timer = setTimeout(() => child.kill("SIGKILL"), timeoutMs);
+    const done = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    child.on("error", done);
+    child.on("close", done);
+  });
 }

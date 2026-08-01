@@ -1,11 +1,16 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ClaudeAgent, RealGate, RealWorktree, planWithAgent } from "../src/api/orchestrator/claude-runner";
-import { branchSummary, ensureProjectRepo, resolveGateStages } from "../src/api/orchestrator/workspace";
+import {
+  branchSummary,
+  ensureProjectRepo,
+  linkWorktreeDeps,
+  resolveGateStages,
+} from "../src/api/orchestrator/workspace";
 import { executeTask } from "../src/engine/supervisor";
 import {
   createWorktree,
@@ -362,5 +367,35 @@ describe("createWorktree crash-safety", () => {
     expect(second.resumed).toBe(true);
     expect(existsSync(join(second.path, "progress.txt"))).toBe(true);
     expect((await git(["log", "--oneline"], second.path)).stdout).toContain("wip");
+  });
+});
+
+/**
+ * Worktrees don't share node_modules, and the gate runs the repo's npm scripts — so deps
+ * are junctioned from the project's main repo into each worktree instead of re-installed
+ * per task (which used to make the agent burn its turn budget on `npm install`).
+ */
+describe("worktree dependency sharing", () => {
+  it("junctions the repo node_modules into a worktree so deps are shared", async () => {
+    const repoDir = join(workspace, "repo-dep");
+    await mkdir(join(repoDir, "node_modules", "left-pad"), { recursive: true });
+    await writeFile(join(repoDir, "node_modules", "left-pad", "index.js"), "module.exports = 1;\n", "utf8");
+    const wtPath = join(workspace, "wt-dep");
+    await mkdir(wtPath, { recursive: true });
+
+    await linkWorktreeDeps(repoDir, wtPath);
+
+    const shared = join(wtPath, "node_modules", "left-pad", "index.js");
+    expect(existsSync(shared)).toBe(true);
+    expect(await readFile(shared, "utf8")).toContain("module.exports");
+  });
+
+  it("is a no-op when the repo has no node_modules", async () => {
+    const repoDir = join(workspace, "repo-nodep");
+    const wtPath = join(workspace, "wt-nodep");
+    await mkdir(repoDir, { recursive: true });
+    await mkdir(wtPath, { recursive: true });
+    await linkWorktreeDeps(repoDir, wtPath);
+    expect(existsSync(join(wtPath, "node_modules"))).toBe(false);
   });
 });
