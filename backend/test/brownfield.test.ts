@@ -75,7 +75,9 @@ describe("adoptRepo", () => {
   it("adopts a clean repo and reports its base branch", async () => {
     await existingRepo(repo, "develop");
     const adopted = await adoptRepo(repo);
-    expect(adopted.repoDir).toBe(repo);
+    // git rev-parse --show-toplevel returns forward slashes on Windows; resolve()
+    // normalizes both paths to the native separator so the check is cross-platform.
+    expect(resolve(adopted.repoDir)).toBe(resolve(repo));
     expect(adopted.base).toBe("develop");
     expect(adopted.brownfield).toBe(true);
   });

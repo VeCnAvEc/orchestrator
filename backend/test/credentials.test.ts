@@ -189,7 +189,11 @@ describe("materializeGrants — what reaches the agent process", () => {
     expect(path).toBeTruthy();
     expect(path).not.toContain("workspace"); // never inside a repo an agent could commit
     expect(await readFile(path!, "utf8")).toContain("PRIVATE KEY");
-    expect(((await stat(path!)).mode & 0o777).toString(8)).toBe("600");
+    // The code writes the key 0600 (agent-env.ts); NTFS does not honor Unix mode bits,
+    // so stat reports 666 on Windows. Enforce the permission only where it is real.
+    if (process.platform !== "win32") {
+      expect(((await stat(path!)).mode & 0o777).toString(8)).toBe("600");
+    }
     expect(mat.secrets[0].value).toBe(key); // redacted from transcripts
 
     await mat.cleanup();
