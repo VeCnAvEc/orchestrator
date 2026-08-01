@@ -1,7 +1,7 @@
 {
   "$schema": "./manifest.schema.json",
   "version": 1,
-  "description": "Agent roster for the BOS orchestrator. Each role = skills it must follow + rights (tool/command scope) + power (model routing + budgets). The orchestrator loads this to build each agent's system prompt, tool allow-set, and per-run budget. `power.model` IS the model router: cheap models for mechanical roles, strong models for reasoning roles.",
+  "description": "Agent roster for the vecnavec Orchestrator. Each role = skills it must follow + rights (tool/command scope) + power (model routing + budgets). The orchestrator loads this to build each agent's system prompt, tool allow-set, and per-run budget. `power` IS the model router: `model` is the role's default, `modelByTier` picks by the task's complexity tier (1..6) so a trivial task does not pay for a strong model, and `fallbackModel` is what an experimental choice degrades to on the next attempt if it stalls or gets rate-limited.",
   "sharedSkills": [
     "security",
     "worktree-gate"
@@ -48,7 +48,9 @@
         "canRunCommands": false
       },
       "power": {
-        "model": "opus",
+        "_comment": "Experiment: fable is being tried where structure and judgment matter more than volume. Planning is one shot per project, so a failed planner run retries once on the fallback rather than killing the project.",
+        "model": "claude-fable-5",
+        "fallbackModel": "opus",
         "maxTurns": 25,
         "maxUsdPerTask": 1.5
       }
@@ -83,6 +85,14 @@
       },
       "power": {
         "model": "sonnet",
+        "modelByTier": {
+          "1": "haiku",
+          "2": "haiku",
+          "3": "sonnet",
+          "4": "sonnet",
+          "5": "opus",
+          "6": "opus"
+        },
         "maxTurns": 80,
         "maxUsdPerTask": 4.0
       }
@@ -117,6 +127,51 @@
       },
       "power": {
         "model": "sonnet",
+        "modelByTier": {
+          "1": "haiku",
+          "2": "haiku",
+          "3": "sonnet",
+          "4": "sonnet",
+          "5": "opus",
+          "6": "opus"
+        },
+        "maxTurns": 80,
+        "maxUsdPerTask": 4.0
+      }
+    },
+    "designer": {
+      "description": "Owns how the product looks and feels: design tokens (colour, type, spacing), layout and hierarchy, component polish, motion, responsive behaviour and theming. Works over an existing frontend — it does not build features, it makes them look designed.",
+      "promptPath": "roles/designer.md",
+      "skills": [
+        "design",
+        "frontend"
+      ],
+      "rights": {
+        "tools": [
+          "Read",
+          "Grep",
+          "Glob",
+          "Edit",
+          "Write",
+          "Bash"
+        ],
+        "writeScope": "frontend/**",
+        "canRunCommands": true,
+        "commandAllow": [
+          "npm",
+          "npx",
+          "node",
+          "git",
+          "tsc",
+          "eslint",
+          "vite",
+          "playwright"
+        ]
+      },
+      "power": {
+        "_comment": "Experiment: fable owns design. Deliberately NOT tiered down — cheap models are exactly what made the first build's UI weak, and design work is low-volume/high-taste.",
+        "model": "claude-fable-5",
+        "fallbackModel": "sonnet",
         "maxTurns": 80,
         "maxUsdPerTask": 4.0
       }
@@ -151,6 +206,14 @@
       },
       "power": {
         "model": "sonnet",
+        "modelByTier": {
+          "1": "haiku",
+          "2": "haiku",
+          "3": "sonnet",
+          "4": "sonnet",
+          "5": "sonnet",
+          "6": "opus"
+        },
         "maxTurns": 50,
         "maxUsdPerTask": 2.5
       }
@@ -178,7 +241,9 @@
         ]
       },
       "power": {
-        "model": "opus",
+        "_comment": "Experiment, deliberately hedged: it is unclear whether fable gets throttled or refuses on security-shaped prompts, so a run that ends retryable/fatal puts the NEXT attempt of that task on opus.",
+        "model": "claude-fable-5",
+        "fallbackModel": "opus",
         "maxTurns": 30,
         "maxUsdPerTask": 2.0
       }

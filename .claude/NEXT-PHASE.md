@@ -5,16 +5,34 @@
 
 ## STATUS (updated 2026-08-02)
 
-**✅ DONE — committed + pushed to origin/main, tested (185 backend tests pass serially),
-typecheck clean, verified live:** bugs **0a, 0b** and items **#1, #2, #3, #4, #5, #6, #7, #8,
-#9, #10, #11**. (Their sections below still read as specs; treat all of them as SHIPPED — do not
-redo. Git history has the commits: e.g. `8c6abaf` bugs, `51b5349` #5/#9, `19a44e0` #1/#2/#3/#7,
-`97981a4` #4, `78dd818` #8, `ddaa4dd` #6, plus #10/#11.)
+**✅ THE WHOLE BACKLOG IS DONE.** Bugs **0a, 0b** and items **#1–#14** are shipped, with
+**221 backend tests passing serially**, typecheck + lint clean, the migration applied to a
+real Postgres 16, and the new UI driven live in a browser. (Every section below still reads
+as a spec; treat all of them as SHIPPED — do not redo. Git history has the commits: e.g.
+`8c6abaf` bugs, `51b5349` #5/#9, `19a44e0` #1/#2/#3/#7, `97981a4` #4, `78dd818` #8,
+`ddaa4dd` #6, plus #10/#11. #12/#13/#14 landed on the `feat/backlog-12-13-14` branch.)
 
-**⏳ REMAINING — do these next (a fresh session can start here):**
-- **#12** Speed: scoped gate / model-by-tier / cache
-- **#13** Give `fable` a role + add a `designer` role
-- **#14** "Human-required" task lane
+What the last three added, in case you are looking for it:
+- **#12** — `GATE_SCOPE` (`diff` default / `full` escape hatch). The test stage runs
+  `vitest related` / `jest --findRelatedTests` over the branch's own diff; typecheck/lint
+  get a per-task cache under `.git/bos-gate-cache/<taskId>` (which is why worktree paths
+  are now stable per task). Every narrowing degrades to the full command when it cannot be
+  proven safe. `power.modelByTier` in the manifest routes model by complexity tier.
+- **#13** — a real `designer` role (`agents/roles/designer.md` + `agents/skills/design.md`,
+  `writeScope: frontend/**`), and fable on planner/designer/security, each with
+  `power.fallbackModel` — a stalled experimental model drops to the fallback on the next
+  attempt, and a failed planner run retries once on it.
+- **#14** — `TaskStatus.needs_human` + `ProjectStatus.needs_human`, a `humanRequest` column,
+  the ` ```needs-human ` escalation protocol in every real-run prompt, `POST
+  /api/tasks/:id/resolve` (which seals a pasted credential into the credential store), and
+  the "🖐 Needs you" board lane + resolve panel.
+
+**Possible next steps (nothing is blocking):**
+- The sim demo plan has no human-required task, so the zero-setup demo never shows the lane.
+  Adding one would mean the demo project no longer settles — `orchestrator.test.ts` expects
+  7 tasks and waits for Done/Failed, so that test would need to learn about the lane too.
+- The fable experiment is unmeasured: watch cost/quality/rate-limits per role on the next
+  real run before deciding whether planner and security keep it.
 
 Context: the first full Dota build succeeded (29/29, $88.65) at
 `workspace/e05874da-2a9a-44b4-becc-f96ae3082bc3`; it runs locally (backend :3100, frontend

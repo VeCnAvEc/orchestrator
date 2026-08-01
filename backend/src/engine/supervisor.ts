@@ -1,5 +1,6 @@
 import { RunTelemetry } from "../driver/types";
 import { GateResult } from "./gate";
+import { HumanRequest, parseHumanRequest } from "./human";
 import { decide, PolicyDecision } from "./policy";
 import { AgentPort, GatePort, WorktreePort } from "./ports";
 import { Budgets } from "./types";
@@ -45,6 +46,11 @@ export interface ExecuteResult {
   branch: string | null;
   /** True when the branch was kept (cut off or stopped by a budget) — work survives. */
   preserved: boolean;
+  /**
+   * Set when the agent ended by escalating: it hit something only a human can do (#14).
+   * The caller parks the task for the operator instead of retrying or failing it.
+   */
+  humanRequest: HumanRequest | null;
   /** The feedback to store for the next attempt / for a human (empty on merge). */
   feedback: string;
 }
@@ -82,6 +88,11 @@ export async function executeTask(input: ExecuteTaskInput): Promise<ExecuteResul
       projectBudgetUsd: input.projectBudgetUsd,
     });
 
+    // The agent may have ended by handing the task to a human. That is neither a pass
+    // nor a failure of its work, so it is read before the branch decision below.
+    const humanRequest =
+      decision.action === "merge" ? null : parseHumanRequest(telemetry.resultText);
+
     let merged = false;
     if (decision.action === "merge") {
       await input.ports.worktree.merge(wt);
@@ -97,8 +108,10 @@ export async function executeTask(input: ExecuteTaskInput): Promise<ExecuteResul
     //    work, hits the same cap, and burns the task's budget without ever being gated.
     const cutOff = !merged && telemetry.outcome === "incomplete";
     // A money cap is also not a judgement on the work: keep the branch so raising the
-    // cap (or a human finishing it by hand) does not start from zero.
-    const preserve = cutOff || (!merged && decision.budgetStop === true);
+    // cap (or a human finishing it by hand) does not start from zero. Same for an
+    // escalation — whatever the agent managed before the wall waits on the branch for
+    // the human to unblock it.
+    const preserve = cutOff || (!merged && decision.budgetStop === true) || humanRequest !== null;
     if (preserve && input.ports.worktree.discard) await input.ports.worktree.discard(wt);
     else await input.ports.worktree.destroy(wt);
 
@@ -112,6 +125,7 @@ export async function executeTask(input: ExecuteTaskInput): Promise<ExecuteResul
       attempt,
       branch: wt.branch,
       preserved: preserve,
+      humanRequest,
       feedback,
     };
   } catch (err) {

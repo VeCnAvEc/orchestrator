@@ -3,7 +3,7 @@ import { Link, useParams } from "react-router-dom";
 import { api } from "../api";
 import { duration, tokens, usd } from "../format";
 import { useLive } from "../live";
-import { Run, RunEvent } from "../types";
+import { HumanRequest, Run, RunEvent } from "../types";
 import { RoleBadge, StatusBadge } from "../ui";
 
 export default function RunDetailPage() {
@@ -34,7 +34,10 @@ export default function RunDetailPage() {
           </div>
           <p className="mt-2 text-sm text-slate-400">{task.description}</p>
           <p className="mt-1 text-xs text-slate-500">Acceptance: {task.acceptance}</p>
-          {task.feedback && (
+          {task.status === "needs_human" && task.humanRequest && (
+            <NeedsYouPanel taskId={task.id} request={task.humanRequest} />
+          )}
+          {task.feedback && task.status !== "needs_human" && (
             <p
               className={`mt-3 whitespace-pre-wrap rounded-lg p-3 text-xs ${
                 task.status === "failed"
@@ -115,9 +118,11 @@ function RunRow({ run }: { run: Run }) {
                 {run.gateResult.stages.map((s) => (
                   <span
                     key={s.name}
+                    title={s.scope ? `ran narrowed: ${s.scope}` : "ran over the whole repo"}
                     className={`rounded px-2 py-0.5 font-mono text-[11px] ${s.passed ? "bg-emerald-500/15 text-emerald-300" : "bg-rose-500/15 text-rose-300"}`}
                   >
                     {s.passed ? "✓" : "✗"} {s.name}
+                    {s.scope && <span className="ml-1 text-slate-400">⚡</span>}
                   </span>
                 ))}
               </div>
@@ -218,12 +223,22 @@ function EventLine({ event }: { event: RunEvent }) {
   }
 
   if (event.type === "gate") {
-    const stages = (p.stages as Array<{ name: string; passed: boolean; output?: string }> | undefined) ?? [];
+    const stages =
+      (p.stages as Array<{ name: string; passed: boolean; output?: string; scope?: string }> | undefined) ?? [];
     const red = stages.find((s) => !s.passed);
     return (
       <Line tone={p.passed ? "ok" : "bad"} label="gate">
-        {stages.map((s) => `${s.passed ? "✓" : "✗"} ${s.name}`).join("  ")}
+        {/* A narrowed stage says so — a fast gate should never look like a skipped one. */}
+        {stages.map((s) => `${s.passed ? "✓" : "✗"} ${s.name}${s.scope ? ` (${s.scope})` : ""}`).join("  ")}
         {red?.output ? `\n${red.output.slice(0, 600)}` : ""}
+      </Line>
+    );
+  }
+
+  if (event.type === "needs_human") {
+    return (
+      <Line tone="warn" label="needs you">
+        {`${p.what ?? ""}${p.credential ? ` · paste back: ${p.credential}` : ""}${p.url ? ` · ${p.url}` : ""}`}
       </Line>
     );
   }
@@ -319,6 +334,102 @@ function Line({ tone, label, children }: { tone: keyof typeof TONES; label: stri
     <div className="flex gap-2 py-0.5">
       <span className={`shrink-0 ${TONES[tone] ?? "text-slate-600"}`}>{label}</span>
       <span className="min-w-0 whitespace-pre-wrap break-words text-slate-400">{children}</span>
+    </div>
+  );
+}
+
+/**
+ * The "needs you" panel (#14): the one screen where a human does the part no agent can —
+ * create the bot, request the access, verify the domain — and hands back what it produced.
+ * The value goes straight into the sealed credential store; it is never echoed back.
+ */
+function NeedsYouPanel({ taskId, request }: { taskId: string; request: HumanRequest }) {
+  const [value, setValue] = useState("");
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const wants = request.credentialName;
+
+  async function resolve() {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api.resolveTask(taskId, {
+        note: note.trim() || undefined,
+        credential: wants && value.trim() ? { name: wants, value: value.trim() } : undefined,
+      });
+      setValue("");
+      setNote("");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mt-4 rounded-xl border border-violet-500/40 bg-violet-500/5 p-4">
+      <h2 className="text-sm font-semibold text-violet-200">🖐 This one is on you</h2>
+      <p className="mt-1 text-sm text-slate-200">{request.what}</p>
+      {request.url && (
+        <p className="mt-2 text-xs">
+          <a
+            href={request.url}
+            target="_blank"
+            rel="noreferrer noopener"
+            className="text-violet-300 underline underline-offset-2 hover:text-violet-200"
+          >
+            {request.url}
+          </a>
+        </p>
+      )}
+      {request.instructions && (
+        <pre className="mt-3 whitespace-pre-wrap rounded-lg bg-slate-900/70 p-3 text-xs text-slate-300">
+          {request.instructions}
+        </pre>
+      )}
+
+      <div className="mt-4 flex flex-col gap-2">
+        {wants && (
+          <label className="text-xs text-slate-400">
+            Paste <span className="font-mono text-violet-300">{wants}</span>
+            <input
+              type="password"
+              value={value}
+              onChange={(e) => setValue(e.target.value)}
+              placeholder="the token / key you just obtained"
+              disabled={busy}
+              className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-3 py-1.5 font-mono text-sm"
+            />
+            <span className="mt-1 block text-[11px] text-slate-500">
+              Stored sealed as a project credential, granted only to the agents that need it, and
+              scrubbed from transcripts.
+            </span>
+          </label>
+        )}
+        <input
+          value={note}
+          onChange={(e) => setNote(e.target.value)}
+          placeholder="anything the agent should know (optional)"
+          disabled={busy}
+          className="w-full rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm"
+        />
+        {error && <p className="text-xs text-rose-300">{error}</p>}
+        <div className="flex items-center gap-3">
+          <button
+            onClick={() => void resolve()}
+            disabled={busy || (Boolean(wants) && !value.trim())}
+            className="rounded bg-violet-500 px-3 py-1.5 text-sm font-medium text-slate-950 hover:bg-violet-400 disabled:opacity-50"
+          >
+            {busy ? "…" : "Done — unblock this task"}
+          </button>
+          <span className="text-[11px] text-slate-500">
+            The task resumes from the branch its last attempt left, and whatever it was blocking
+            becomes ready.
+          </span>
+        </div>
+      </div>
     </div>
   );
 }

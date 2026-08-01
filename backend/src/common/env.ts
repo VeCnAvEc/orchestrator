@@ -76,6 +76,13 @@ export interface AppConfig {
   embeddingModel: string;
   /** Allow adopting an existing repo outside the workspace dir (brownfield mode). */
   allowExternalRepos: boolean;
+  /**
+   * How much of the gate each attempt runs. `diff` (default) narrows the test stage to
+   * the tests related to the task branch's own changes and lets typecheck/lint reuse a
+   * per-task cache; `full` re-runs everything every time. Both merge on the same
+   * contract — `full` is the escape hatch when a repo's test selection misbehaves.
+   */
+  gateScope: "diff" | "full";
 }
 
 export function loadConfig(): AppConfig {
@@ -111,6 +118,7 @@ export function loadConfig(): AppConfig {
     qdrantUrl: e.QDRANT_URL ?? "http://localhost:6333",
     embeddingModel: e.EMBEDDING_MODEL ?? "Xenova/all-MiniLM-L6-v2",
     allowExternalRepos: e.ALLOW_EXTERNAL_REPOS !== "false",
+    gateScope: e.GATE_SCOPE === "full" ? "full" : "diff",
   };
 }
 

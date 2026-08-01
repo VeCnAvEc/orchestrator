@@ -307,12 +307,71 @@ export function committedStage(base: string): CheckStage {
 const NPM_STAGES = ["typecheck", "lint", "test", "build"] as const;
 
 /**
+ * Gate speed knobs (#12). The gate is the single biggest per-attempt cost in a real run —
+ * every attempt re-ran the WHOLE suite and rebuilt from cold — so two levers narrow it
+ * without weakening what "green" means:
+ *
+ *  - **scope**: the test stage runs only the tests related to the files this task's
+ *    branch actually changed. It falls back to the full suite whenever scoping cannot be
+ *    proven safe (unknown runner, a config/lockfile in the diff, a suspiciously wide diff).
+ *  - **cacheDir**: a per-task directory that survives between attempts, so `tsc` keeps its
+ *    `.tsbuildinfo` and `eslint` its cache instead of starting cold every time.
+ */
+export interface GateTuning {
+  /** Files the task branch changed, relative to the repo root. */
+  changedFiles?: string[];
+  /** Absolute, per-task directory for incremental tool state (survives attempts). */
+  cacheDir?: string;
+  /** `diff` narrows what it safely can; `full` always runs everything. */
+  scope?: "diff" | "full";
+}
+
+/** Beyond this many changed files, "related tests" stops being a narrowing at all. */
+const MAX_SCOPED_FILES = 40;
+
+/**
+ * Files whose change can affect anything: build/test config, dependencies, CI. When one
+ * of them moves, related-test selection is not trustworthy and the full suite runs.
+ */
+const GLOBAL_FILE = /(^|\/)(package(-lock)?\.json|pnpm-lock\.yaml|yarn\.lock|tsconfig[^/]*\.json|(vite|vitest|jest|webpack|rollup|babel|tailwind|postcss)\.config\.[cm]?[jt]s|jest\.config\.json|eslint\.config\.[cm]?[jt]s|\.eslintrc([.-].*)?|\.env(\..*)?)$/i;
+
+/** A test setup/helper file is loaded by every test, so it invalidates selection too. */
+const TEST_SUPPORT = /(^|\/)(test|tests|__tests__|e2e)\/(setup|globalSetup|helpers?|fixtures?)/i;
+
+/** The runner a repo's `test` script drives, when we can append/replace safely. */
+function testRunner(script: string | undefined): "vitest" | "jest" | null {
+  if (!script) return null;
+  // A chained script does more than run tests; replacing it would skip the rest.
+  if (/[&|;]/.test(script)) return null;
+  if (/\bvitest\b/.test(script)) return "vitest";
+  if (/\bjest\b/.test(script)) return "jest";
+  return null;
+}
+
+/** True when a script is a single invocation of `bin`, safe to append flags to. */
+function appendable(script: string | undefined, bin: RegExp): boolean {
+  if (!script) return false;
+  if (/[&|;><]/.test(script)) return false;
+  return bin.test(script.trim());
+}
+
+/** Whether the changed set is narrow and ordinary enough to select tests from. */
+export function scopable(changedFiles: string[] | undefined): boolean {
+  if (!changedFiles?.length || changedFiles.length > MAX_SCOPED_FILES) return false;
+  return !changedFiles.some((f) => GLOBAL_FILE.test(f) || TEST_SUPPORT.test(f));
+}
+
+/**
  * The gate for a target repo: the commit check, then whichever of
  * typecheck → lint → test → build the repo actually defines as npm scripts.
  * A stage the repo doesn't have yet can't be run — the earlier tasks in the DAG are
  * what add them (and once added, every later task is gated by them).
  */
-export async function resolveGateStages(cwd: string, base: string): Promise<GateStage[]> {
+export async function resolveGateStages(
+  cwd: string,
+  base: string,
+  tuning: GateTuning = {},
+): Promise<GateStage[]> {
   const stages: GateStage[] = [committedStage(base)];
   let scripts: Record<string, string> = {};
   try {
@@ -323,10 +382,96 @@ export async function resolveGateStages(cwd: string, base: string): Promise<Gate
   } catch {
     return stages; // no package.json yet — the commit check is the whole gate
   }
+
+  const cache = tuning.cacheDir;
+  const narrow = tuning.scope !== "full";
+
   for (const name of NPM_STAGES) {
-    if (scripts[name]) stages.push({ name, command: "npm", args: ["run", "--silent", name] });
+    if (!scripts[name]) continue;
+    const plain = ["run", "--silent", name];
+
+    // test — run only what the diff can affect, when that is provably safe.
+    if (name === "test" && narrow && scopable(tuning.changedFiles)) {
+      const runner = testRunner(scripts.test);
+      const files = tuning.changedFiles!;
+      const scope = `tests related to ${files.length} changed file(s)`;
+      // exit 1 = tests failed for real; anything else = the selector could not run, so
+      // the full suite gets its say rather than the task eating a false red.
+      if (runner === "vitest") {
+        stages.push({
+          name,
+          command: "npx",
+          args: ["vitest", "related", "--run", "--passWithNoTests", ...files],
+          scope,
+          fallbackArgs: plain,
+          hardFailCodes: [1],
+        });
+        continue;
+      }
+      if (runner === "jest") {
+        stages.push({
+          name,
+          command: "npx",
+          args: ["jest", "--findRelatedTests", "--passWithNoTests", ...files],
+          scope,
+          fallbackArgs: plain,
+          hardFailCodes: [1],
+        });
+        continue;
+      }
+    }
+
+    // typecheck / lint — keep the repo's own script but let the tool remember its work.
+    if (cache && name === "typecheck" && appendable(scripts.typecheck, /^(npx\s+)?tsc\b/)) {
+      stages.push({
+        name,
+        command: "npm",
+        args: [...plain, "--", "--incremental", "--tsBuildInfoFile", join(cache, "tsc.tsbuildinfo")],
+        scope: "incremental",
+        fallbackArgs: plain,
+      });
+      continue;
+    }
+    if (cache && name === "lint" && appendable(scripts.lint, /^(npx\s+)?eslint\b/)) {
+      stages.push({
+        name,
+        command: "npm",
+        args: [...plain, "--", "--cache", "--cache-location", join(cache, "eslint")],
+        scope: "cached",
+        fallbackArgs: plain,
+      });
+      continue;
+    }
+
+    stages.push({ name, command: "npm", args: plain });
   }
   return stages;
+}
+
+/**
+ * The files a task branch changed, for scoping the gate. Deletions are excluded: a
+ * removed path cannot be handed to a test selector. Empty on any git failure, which
+ * simply means "don't narrow anything".
+ */
+export async function changedFilesOnBranch(worktreePath: string, base: string): Promise<string[]> {
+  const r = await git(["diff", "--name-only", "--diff-filter=d", `${base}...HEAD`], worktreePath);
+  if (r.code !== 0) return [];
+  return r.stdout.trim().split(/\r?\n/).filter(Boolean);
+}
+
+/**
+ * A per-task directory that outlives a single attempt, for incremental tool state.
+ * It lives under `.git/` (never tracked, never shipped) and is keyed by task so two
+ * agents running concurrently cannot corrupt each other's `.tsbuildinfo`.
+ */
+export async function ensureGateCacheDir(repoDir: string, taskId: string): Promise<string | undefined> {
+  const dir = join(repoDir, ".git", "bos-gate-cache", taskId);
+  try {
+    await mkdir(dir, { recursive: true });
+    return dir;
+  } catch {
+    return undefined; // caching is an optimization; never a reason to fail a gate
+  }
 }
 
 /**

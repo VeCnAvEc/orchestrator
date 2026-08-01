@@ -1,5 +1,27 @@
-import { Body, Controller, Get, Inject, NotFoundException, Param, Patch, Post } from "@nestjs/common";
-import { IsInt, IsNumber, IsOptional, IsString, Max, MaxLength, Min } from "class-validator";
+import {
+  BadRequestException,
+  Body,
+  Controller,
+  Get,
+  Inject,
+  NotFoundException,
+  Param,
+  Patch,
+  Post,
+} from "@nestjs/common";
+import { Type } from "class-transformer";
+import {
+  IsArray,
+  IsIn,
+  IsInt,
+  IsNumber,
+  IsOptional,
+  IsString,
+  Max,
+  MaxLength,
+  Min,
+  ValidateNested,
+} from "class-validator";
 import { OrchestratorService } from "../orchestrator/orchestrator.service";
 import { IStore, STORE } from "../store/store.interface";
 
@@ -25,6 +47,39 @@ export class AssistantDto {
   @IsString()
   @MaxLength(4_000)
   message!: string;
+}
+
+/** The credential a human obtained for a parked task, on its way to the sealed store. */
+export class ResolveCredentialDto {
+  @IsString()
+  @MaxLength(120)
+  name!: string;
+
+  @IsString()
+  @MaxLength(20_000)
+  value!: string;
+
+  @IsOptional()
+  @IsIn(["env", "ssh"])
+  kind?: "env" | "ssh";
+
+  @IsOptional()
+  @IsArray()
+  @IsString({ each: true })
+  roles?: string[];
+}
+
+/** Clearing a "needs you" task: what the human did, and whatever they got for it. */
+export class ResolveTaskDto {
+  @IsOptional()
+  @IsString()
+  @MaxLength(4_000)
+  note?: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => ResolveCredentialDto)
+  credential?: ResolveCredentialDto;
 }
 
 @Controller("api")
@@ -54,6 +109,23 @@ export class TasksController {
   async setComplexity(@Param("id") id: string, @Body() dto: SetComplexityDto) {
     if (!(await this.store.getTask(id))) throw new NotFoundException(`task ${id} not found`);
     return this.store.patchTask(id, { complexity: dto.complexity });
+  }
+
+  /**
+   * Clear a task from the "needs you" lane (#14): the human did the external step. Any
+   * credential they got is sealed into the project's credential store on the way, so the
+   * next run receives it through the normal grant path — and the task, plus everything it
+   * was blocking, starts moving again.
+   */
+  @Post("tasks/:id/resolve")
+  async resolve(@Param("id") id: string, @Body() dto: ResolveTaskDto) {
+    if (!(await this.store.getTask(id))) throw new NotFoundException(`task ${id} not found`);
+    try {
+      return await this.orchestrator.resolveHuman(id, { note: dto.note, credential: dto.credential });
+    } catch (e) {
+      // "not waiting on a human" is the caller's mistake, not a server fault.
+      throw new BadRequestException((e as Error).message);
+    }
   }
 
   /** Ask the in-app AI assistant about this task (#6). */

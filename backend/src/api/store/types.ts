@@ -1,4 +1,5 @@
 import { AgentRole, ProjectStatus, RunStatus, TaskStatus } from "../../entities/enums";
+import { HumanRequest } from "../../engine/human";
 import { PlanMode } from "../../engine/types";
 
 /** In-memory view models the API serves + streams. Mirror the ORM entities but are
@@ -43,6 +44,8 @@ export interface TaskView {
   attempts: number;
   deps: string[];
   feedback: string | null;
+  /** What a human must do before this task can run (status `needs_human`). */
+  humanRequest: HumanRequest | null;
   /** Difficulty tier (1..6); drives the task's turn/money budget. */
   complexity: number;
   /** Scheduling order within the ready set (lower first). */

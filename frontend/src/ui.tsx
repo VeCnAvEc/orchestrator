@@ -7,7 +7,12 @@ const TASK_COLORS: Record<TaskStatus, string> = {
   running: "bg-blue-500/15 text-blue-300 ring-blue-500/40",
   done: "bg-emerald-500/15 text-emerald-300 ring-emerald-500/40",
   failed: "bg-rose-500/15 text-rose-300 ring-rose-500/40",
+  // Not a failure — an invitation. Violet keeps it distinct from both red and amber.
+  needs_human: "bg-violet-500/15 text-violet-300 ring-violet-500/40",
 };
+
+/** Human-facing wording; the wire keeps the enum. */
+const STATUS_LABEL: Record<string, string> = { needs_human: "needs you" };
 
 export function StatusBadge({ status }: { status: string }) {
   const cls = TASK_COLORS[status as TaskStatus] ?? "bg-slate-700 text-slate-300 ring-slate-600";
@@ -16,7 +21,8 @@ export function StatusBadge({ status }: { status: string }) {
       {status === "running" && (
         <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-current" />
       )}
-      {status}
+      {status === "needs_human" && <span>🖐</span>}
+      {STATUS_LABEL[status] ?? status}
     </span>
   );
 }
@@ -25,6 +31,7 @@ const ROLE_COLORS: Record<AgentRole, string> = {
   planner: "text-violet-300",
   backend: "text-sky-300",
   frontend: "text-teal-300",
+  designer: "text-fuchsia-300",
   qa: "text-amber-300",
   security: "text-rose-300",
   validator: "text-slate-400",

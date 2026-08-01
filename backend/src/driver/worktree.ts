@@ -7,7 +7,7 @@
  * of task-controlled data into a command line.
  */
 import { spawn } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -72,19 +72,30 @@ export async function createWorktree(
   }
   await git(["worktree", "prune"], repoDir);
 
-  const parent = await mkdtemp(join(tmpdir(), "bos-wt-"));
-  const path = join(parent, taskId);
-
   // A branch left behind by a run that was cut off mid-work (turn limit, timeout,
   // stop) is RESUMED — its commits are the previous attempt's progress. Attempts that
   // were rejected on their merits delete their branch, so there is nothing to resume.
   const existing = await git(["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], repoDir);
-  if (existing.code === 0) {
-    await gitOrThrow(["worktree", "add", path, branch], repoDir);
-    return { taskId, branch, path, base, resumed: true };
-  }
-  await gitOrThrow(["worktree", "add", "-b", branch, path, base], repoDir);
-  return { taskId, branch, path, base, resumed: false };
+  const resumed = existing.code === 0;
+  const add = (path: string): string[] =>
+    resumed ? ["worktree", "add", path, branch] : ["worktree", "add", "-b", branch, path, base];
+
+  // A STABLE path per task (rather than a fresh mkdtemp every attempt) is what lets the
+  // incremental gate caches hit: `.tsbuildinfo` and the eslint cache key on absolute
+  // file paths, so a worktree that moves each attempt starts cold every attempt. The
+  // path is cleared first (the branch, not the checkout, holds the work) and any failure
+  // — a locked directory on Windows, most likely — falls back to a temp dir, so the
+  // optimization can never cost us the attempt.
+  const stable = join(tmpdir(), "bos-wt", taskId);
+  await rm(stable, { recursive: true, force: true }).catch(() => undefined);
+  await mkdir(join(tmpdir(), "bos-wt"), { recursive: true }).catch(() => undefined);
+  const stableAdd = await git(add(stable), repoDir);
+  if (stableAdd.code === 0) return { taskId, branch, path: stable, base, resumed };
+
+  const parent = await mkdtemp(join(tmpdir(), "bos-wt-"));
+  const path = join(parent, taskId);
+  await gitOrThrow(add(path), repoDir);
+  return { taskId, branch, path, base, resumed };
 }
 
 /** Merge a passing worktree branch back into base (no-ff, so history shows the task). */

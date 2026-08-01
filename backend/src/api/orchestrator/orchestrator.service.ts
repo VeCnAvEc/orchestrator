@@ -11,11 +11,12 @@ import { executeTask } from "../../engine/supervisor";
 import { blockedTasks, readyTasks } from "../../engine/dag";
 import { planRecovery } from "../../engine/reconcile";
 import { decide } from "../../engine/policy";
+import { escalationContract, HumanRequest } from "../../engine/human";
 import { asComplexity, Complexity, estimateProjectCostUsd, nextTier, tierBudgets } from "../../engine/complexity";
 import { AgentPort, GatePort, WorktreePort } from "../../engine/ports";
 import { Budgets, DagTask, Plan, PlanMode } from "../../engine/types";
 import { AppConfig, repoRoot } from "../../common/env";
-import { roleProfile } from "../../common/manifest";
+import { RoleProfile, roleProfile } from "../../common/manifest";
 import { attemptMemory, MemoryPort, renderMemory } from "../../memory";
 import { makeRedactor, redactDeep, Redactor } from "../../common/redact";
 import { CredentialsService } from "../../credentials/credentials.service";
@@ -132,6 +133,8 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     const plan = await this.buildPlan(project);
     const idByKey = new Map<string, string>();
     for (const pt of plan.tasks) {
+      // A task the planner flagged as human-required is born parked: dispatching an
+      // agent at a bot token or an app review only burns retries it can never pass.
       const task = await this.store.createTask(
         this.store.emptyTask(project.id, {
           title: pt.title,
@@ -139,7 +142,8 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
           acceptance: pt.acceptance,
           role: pt.role,
           deps: [],
-          status: TaskStatus.Planned,
+          status: pt.humanRequest ? TaskStatus.NeedsHuman : TaskStatus.Planned,
+          humanRequest: pt.humanRequest ?? null,
           complexity: pt.complexity,
           priority: pt.priority,
         }),
@@ -169,6 +173,10 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
 
     await this.store.patchProject(project.id, { status: ProjectStatus.Running });
     await this.dispatchReady(project.id);
+    // A plan can start out with nothing an agent may run — every first task waiting on a
+    // human. Settle once here so it says so immediately instead of after the first task
+    // happens to finish (which, in that plan, never happens).
+    await this.afterTerminal(project.id);
   }
 
   /** sim → the canonical demo plan; claude → the planner agent over the real spec. */
@@ -187,13 +195,25 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       budgets: this.config.budgets,
       defaultModel: this.config.defaultModel,
     }).budgets;
-    const res = await planWithAgent({
+    const args = {
       spec: project.spec,
       repoDir: target.repoDir,
       mode,
       constitution,
       repoSummary,
       budgets: { maxTurns: taskBudgets.maxTurns, maxUsdPerTask: taskBudgets.maxUsdPerTask },
+    };
+    // Planning happens once per project and everything downstream depends on it, so an
+    // experimental planner model (see `fable` in agents/manifest.json) gets exactly one
+    // shot: if it stalls, is throttled or returns something unparseable, the role's
+    // fallback model plans instead rather than the project dying at intake.
+    const planner = roleProfile(AgentRole.Planner);
+    const res = await planWithAgent(args).catch(async (e: Error) => {
+      if (!planner.fallbackModel) throw e;
+      this.log.warn(
+        `planner model ${planner.model} failed (${e.message.slice(0, 200)}) — retrying on ${planner.fallbackModel}`,
+      );
+      return planWithAgent({ ...args, model: planner.fallbackModel });
     });
     this.log.log(
       `planner produced ${res.plan.tasks.length} tasks ($${res.costUsd.toFixed(4)}, ${res.tokensIn}/${res.tokensOut} tokens)`,
@@ -416,6 +436,10 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
   private async revive(task: TaskView, moreUsd?: number, includeDone = false): Promise<string[]> {
     if (!includeDone && task.status !== TaskStatus.Failed) return [];
     if (task.status === TaskStatus.Running) return [];
+    // A task waiting on a human is not revivable by throwing money at it — only the
+    // human can clear it (POST /api/tasks/:id/resolve). Even "restart everything"
+    // leaves the lane alone, or the operator's instructions would silently vanish.
+    if (task.status === TaskStatus.NeedsHuman) return [];
 
     const profile = roleProfile(task.role, {
       budgets: this.config.budgets,
@@ -541,6 +565,28 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     return { requeued, reset };
   }
 
+  /**
+   * The role profile ONE attempt of this task runs under — the model router in practice.
+   *
+   * Two inputs beyond the role: the task's complexity tier, so a trivial task is not run
+   * on the model a very complex one needs (#12), and the task's own run history, so a role
+   * on an experimental model that keeps ending `retryable`/`fatal` (throttled, refusing,
+   * crashing) drops to its fallback for the next attempt instead of burning the task (#13).
+   */
+  private async profileFor(task: TaskView): Promise<ReturnType<typeof roleProfile>> {
+    const base = { budgets: this.config.budgets, defaultModel: this.config.defaultModel };
+    const primary = roleProfile(task.role, { ...base, complexity: task.complexity });
+    if (!primary.fallbackModel) return primary;
+    const runs = await this.store.listRuns(task.id).catch(() => []);
+    const last = runs[runs.length - 1];
+    const stalled = last?.model === primary.model && (last.outcome === "retryable" || last.outcome === "fatal");
+    if (!stalled) return primary;
+    this.log.warn(
+      `task ${task.id}: ${primary.model} ended "${last?.outcome}" last attempt — falling back to ${primary.fallbackModel}`,
+    );
+    return roleProfile(task.role, { ...base, complexity: task.complexity, useFallback: true });
+  }
+
   // ── one attempt ───────────────────────────────────────────
 
   /**
@@ -576,10 +622,7 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     }
 
     const attempt = task.attempts + 1;
-    const profile = roleProfile(task.role, {
-      budgets: this.config.budgets,
-      defaultModel: this.config.defaultModel,
-    });
+    const profile = await this.profileFor(task);
     // The task's complexity tier sets its turn AND money budget; a revived/escalated task
     // carries the extra allowance granted on top of the tier's money cap.
     const boostUsd = task.budgetBoostMicroUsd / 1e6;
@@ -614,7 +657,7 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     const abort = new AbortController();
     this.running.set(taskId, abort);
     try {
-      const ports = await this.portsFor(project, task, run.id, attempt, abort.signal);
+      const ports = await this.portsFor(project, task, profile, run.id, attempt, abort.signal);
       worktree = ports.worktree instanceof RecordingWorktree ? ports.worktree : null;
       credentials = ports.credentials;
       // Everything this run persists goes through the redactor: transcript, gate
@@ -702,6 +745,19 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       // done" (#3) — shown on the task instead of the fix-this feedback used for failures.
       const summary = res.telemetry.resultText ? redact(res.telemetry.resultText).trim().slice(0, 1_500) : null;
       await this.finishTask(task, TaskStatus.Done, attempt, { feedback: summary, ...totals });
+      return {};
+    }
+
+    // The agent hit a wall only a human can get past — an external credential, developer
+    // access, an approval (#14). That is not a failure of its work: the task is parked in
+    // the "needs you" lane with the instructions, its attempts are given back (it must not
+    // burn retries on something it cannot do), and its branch is kept for the resume.
+    if (res.humanRequest) {
+      await this.parkForHuman(task, res.humanRequest, {
+        note: res.feedback,
+        runId: run.id,
+        totals,
+      });
       return {};
     }
     if (res.decision.action === "retry" && !spend.exhausted) {
@@ -842,6 +898,100 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     await this.afterTerminal(task.projectId);
   }
 
+  // ── the human-required lane (#14) ─────────────────────────
+
+  /**
+   * Park a task for the operator. Deliberately NOT a failure: attempts are reset (the
+   * wall is not the agent's fault and must not eat its retries), the branch its last
+   * attempt left is kept, and the instructions travel with the task so the human knows
+   * exactly what to do and what to paste back. Dependents simply stay unready.
+   */
+  private async parkForHuman(
+    task: TaskView,
+    request: HumanRequest,
+    opts: { note?: string; runId?: string; totals?: Partial<TaskView> } = {},
+  ): Promise<void> {
+    this.inflight.delete(task.id);
+    if (opts.runId) {
+      await this.store
+        .appendEvent(opts.runId, "needs_human", {
+          what: request.what,
+          url: request.url ?? null,
+          credential: request.credentialName ?? null,
+          raisedBy: request.raisedBy,
+        })
+        .catch(() => undefined);
+    }
+    await this.store.patchTask(task.id, {
+      status: TaskStatus.NeedsHuman,
+      attempts: 0,
+      humanRequest: request,
+      feedback: renderHumanRequest(request, opts.note),
+      ...(opts.totals ?? {}),
+    });
+    this.log.log(`task ${task.id} parked for a human: ${request.what}`);
+    await this.afterTerminal(task.projectId);
+  }
+
+  /**
+   * The human did the thing. Whatever they pasted back is stored as a credential (so the
+   * next run gets it through the normal grant path, sealed and redacted like any other),
+   * the task goes back to `planned` with a clean slate, and the project starts moving again.
+   */
+  async resolveHuman(
+    taskId: string,
+    input: { note?: string; credential?: { name: string; value: string; kind?: "env" | "ssh"; roles?: string[] } } = {},
+  ): Promise<{ task: TaskView; storedCredential: string | null }> {
+    const task = await this.store.getTask(taskId);
+    if (!task) throw new Error(`task ${taskId} not found`);
+    if (task.status !== TaskStatus.NeedsHuman) {
+      throw new Error(`task ${taskId} is not waiting on a human (status ${task.status})`);
+    }
+
+    let storedCredential: string | null = null;
+    let credentialError: string | null = null;
+    if (input.credential?.name && input.credential.value) {
+      try {
+        await this.credentials.put({
+          projectId: task.projectId,
+          name: input.credential.name,
+          value: input.credential.value,
+          kind: input.credential.kind ?? "env",
+          roles: input.credential.roles ?? [],
+          description: `provided by the operator for task "${task.title}"`,
+        });
+        storedCredential = input.credential.name;
+      } catch (e) {
+        // The credential store needs Postgres + a master key. Not having it must not
+        // trap the task in the lane — the human is told, and can set the value another way.
+        credentialError = (e as Error).message;
+        this.log.warn(`could not store the operator's credential for ${taskId}: ${credentialError}`);
+      }
+    }
+
+    const parts = [
+      `[unblocked by the operator] ${task.humanRequest?.what ?? "human step completed"}`,
+      storedCredential ? `Credential \`${storedCredential}\` is now available to this project's agents.` : "",
+      credentialError ? `NOTE: the value you pasted was NOT stored — ${credentialError}` : "",
+      input.note ?? "",
+    ].filter(Boolean);
+
+    const updated = await this.store.patchTask(taskId, {
+      status: TaskStatus.Planned,
+      attempts: 0,
+      humanRequest: null,
+      feedback: parts.join("\n\n"),
+    });
+
+    const project = await this.store.getProject(task.projectId);
+    if (project && project.status !== ProjectStatus.Paused) {
+      await this.store.patchProject(task.projectId, { status: ProjectStatus.Running });
+    }
+    await this.dispatchReady(task.projectId);
+    this.log.log(`task ${taskId} unblocked by a human${storedCredential ? ` (+${storedCredential})` : ""}`);
+    return { task: updated, storedCredential };
+  }
+
   /**
    * A human-readable handover for work that was stopped rather than rejected: what the
    * agent actually landed (commits + files, read from the preserved branch), how far it
@@ -932,7 +1082,23 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
 
     tasks = await this.store.listTasks(projectId);
     const settled = tasks.every((t) => t.status === TaskStatus.Done || t.status === TaskStatus.Failed);
-    if (!settled || tasks.length === 0 || (await this.isStopped(projectId))) return;
+    if (tasks.length === 0 || (await this.isStopped(projectId))) return;
+
+    if (!settled) {
+      // Not settled, but is anything actually going to move? When every remaining task is
+      // waiting on a human (or on one that is), the project says so instead of showing a
+      // spinner forever — it is not running, and it has not failed.
+      const moving = tasks.some((t) => t.status === TaskStatus.Running || t.status === TaskStatus.Queued);
+      const ready = readyTasks(this.toDag(tasks)).length > 0;
+      const waiting = tasks.some((t) => t.status === TaskStatus.NeedsHuman);
+      const already = (await this.store.getProject(projectId))?.status === ProjectStatus.NeedsHuman;
+      if (!moving && !ready && waiting && !already) {
+        await this.store.patchProject(projectId, { status: ProjectStatus.NeedsHuman });
+        const n = tasks.filter((t) => t.status === TaskStatus.NeedsHuman).length;
+        this.log.log(`project ${projectId} is waiting on you: ${n} task(s) need a human`);
+      }
+      return;
+    }
     const done = tasks.filter((t) => t.status === TaskStatus.Done).length;
     const project = await this.store.patchProject(projectId, {
       status: done === 0 ? ProjectStatus.Failed : ProjectStatus.Done,
@@ -957,6 +1123,9 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
   private async portsFor(
     project: ProjectView,
     task: TaskView,
+    /** Resolved ONCE per attempt by the caller: re-resolving here would look at this
+     *  attempt's own (still running) row and could disagree about the model. */
+    profile: RoleProfile,
     runId: string,
     attempt: number,
     signal?: AbortSignal,
@@ -968,10 +1137,6 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
   }> {
     if (this.config.runner === "claude") {
       const target = await this.ensureRepo(project);
-      const profile = roleProfile(task.role, {
-        budgets: this.config.budgets,
-        defaultModel: this.config.defaultModel,
-      });
       const constitution = await readConstitution(target.repoDir);
 
       // Credentials are resolved per run and per role, and are the only reason this
@@ -1000,7 +1165,13 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
           tools: profile.tools,
           onEvent: (e) => void this.recordStreamEvent(runId, e),
         }),
-        gate: new RealGate(target.base),
+        // The gate narrows itself to this task's diff and keeps a per-task incremental
+        // cache between attempts (#12) — same contract, less wall-clock.
+        gate: new RealGate(target.base, undefined, {
+          repoDir: target.repoDir,
+          taskId: task.id,
+          scope: this.config.gateScope,
+        }),
         worktree: new RecordingWorktree(new RealWorktree(target.repoDir, target.base), target.repoDir),
       };
     }
@@ -1085,6 +1256,10 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
                 `Read ${project.changeSlug ? changePath(project.changeSlug) : "spec/changes/*/proposal.md"} for the agreed scope, ` +
                 "follow the conventions already in the repo, and change nothing the proposal did not ask for."
               : "",
+            "",
+            // Every role can hand a task back to the operator rather than loop on a wall
+            // it cannot pass (#14).
+            escalationContract(),
           ]
             .filter(Boolean)
             .join("\n")
@@ -1156,6 +1331,30 @@ class RecordingWorktree implements WorktreePort {
   destroy(wt: Worktree): Promise<void> {
     return this.inner.destroy(wt);
   }
+}
+
+/**
+ * The parked task's feedback, written for the person who has to act on it: what to do,
+ * where, what to paste back, and what the agent already managed before it stopped.
+ */
+export function renderHumanRequest(request: HumanRequest, agentNote?: string): string {
+  const lines = ["## Waiting on you", "", request.what];
+  if (request.url) lines.push("", `Where: ${request.url}`);
+  if (request.instructions) lines.push("", "### Steps", "", request.instructions);
+  if (request.credentialName) {
+    lines.push(
+      "",
+      "### What to paste back",
+      "",
+      `\`${request.credentialName}\` — paste it into this task's resolve box. It is stored ` +
+        "sealed as a project credential, handed to the agents that need it, and scrubbed " +
+        "from every transcript.",
+    );
+  }
+  if (agentNote?.trim()) {
+    lines.push("", "### Where the agent stopped", "", agentNote.trim().slice(0, 2_000));
+  }
+  return lines.join("\n");
 }
 
 /** npm scripts the target repo defines — the gate stages every later task will face. */

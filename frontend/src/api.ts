@@ -69,6 +69,17 @@ export const api = {
     return send<Task>(`/api/tasks/${taskId}/complexity`, "PATCH", { complexity });
   },
 
+  /**
+   * Clear a task from the "needs you" lane: the human did the external step. A pasted
+   * credential is sealed into the project's credential store server-side.
+   */
+  async resolveTask(
+    taskId: string,
+    input: { note?: string; credential?: { name: string; value: string; kind?: "env" | "ssh" } },
+  ): Promise<{ task: Task; storedCredential: string | null }> {
+    return send(`/api/tasks/${taskId}/resolve`, "POST", input);
+  },
+
   /** Ask the in-app assistant about a task (#6). */
   async askAssistant(taskId: string, message: string): Promise<{ answer: string }> {
     return send(`/api/tasks/${taskId}/assistant`, "POST", { message });

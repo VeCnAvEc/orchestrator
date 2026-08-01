@@ -13,6 +13,12 @@ export interface PlannedTask {
   complexity: import("./complexity").Complexity;
   /** Scheduling order: lower runs first within the set of ready tasks. */
   priority: number;
+  /**
+   * Set when the task needs something only a human can obtain (an external credential,
+   * developer access, an approval). Such a task is created parked in `needs_human` with
+   * these instructions instead of being dispatched to an agent that cannot finish it.
+   */
+  humanRequest?: import("./human").HumanRequest;
 }
 
 export interface Plan {

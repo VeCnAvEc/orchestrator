@@ -216,6 +216,7 @@ export class StoreService implements IStore {
       attempts: 0,
       deps: [],
       feedback: null,
+      humanRequest: null,
       complexity: 3,
       priority: 0,
       progressCommits: 0,

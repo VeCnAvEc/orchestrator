@@ -35,6 +35,7 @@ function testConfig(over: Partial<AppConfig> = {}): AppConfig {
     qdrantUrl: "http://localhost:6333",
     embeddingModel: "Xenova/all-MiniLM-L6-v2",
     allowExternalRepos: true,
+    gateScope: "diff",
     ...over,
   };
 }

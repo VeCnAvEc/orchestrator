@@ -9,6 +9,7 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from "typeorm";
+import { HumanRequest } from "../engine/human";
 import { AgentRole, TaskStatus } from "./enums";
 import { Project } from "./project.entity";
 import { Run } from "./run.entity";
@@ -70,6 +71,14 @@ export class Task {
   /** Latest actionable feedback (gate output distilled, or failure reason). */
   @Column({ type: "text", nullable: true })
   feedback!: string | null;
+
+  /**
+   * What a human must do before this task can continue (status `needs_human`): the
+   * credential/access/approval no agent can obtain, where to get it, and what to paste
+   * back. Set by the planner up front or by an agent escalating mid-run.
+   */
+  @Column({ type: "jsonb", nullable: true })
+  humanRequest!: HumanRequest | null;
 
   // Aggregated telemetry across this task's runs (retries).
   @Column({ type: "bigint", default: 0 })

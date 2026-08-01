@@ -65,6 +65,7 @@ export class TypeOrmStore implements IStore {
       attempts: t.attempts,
       deps: t.deps ?? [],
       feedback: t.feedback,
+      humanRequest: t.humanRequest ?? null,
       complexity: t.complexity,
       priority: t.priority,
       progressCommits: t.progressCommits,
@@ -219,6 +220,7 @@ export class TypeOrmStore implements IStore {
         attempts: t.attempts ?? 0,
         deps: t.deps ?? [],
         feedback: t.feedback ?? null,
+        humanRequest: t.humanRequest ?? null,
         complexity: t.complexity ?? 3,
         priority: t.priority ?? 0,
         progressCommits: t.progressCommits ?? 0,
@@ -250,6 +252,13 @@ export class TypeOrmStore implements IStore {
       ...(patch.attempts !== undefined ? { attempts: patch.attempts } : {}),
       ...(patch.deps !== undefined ? { deps: patch.deps } : {}),
       ...(patch.feedback !== undefined ? { feedback: patch.feedback } : {}),
+      // Without these three a live complexity change, the auto-escalation bump and the
+      // progress marker were silently dropped under STORE=postgres (they only ever
+      // worked in the in-memory store, which assigns the whole patch).
+      ...(patch.complexity !== undefined ? { complexity: patch.complexity } : {}),
+      ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+      ...(patch.progressCommits !== undefined ? { progressCommits: patch.progressCommits } : {}),
+      ...(patch.humanRequest !== undefined ? { humanRequest: patch.humanRequest } : {}),
       ...(patch.tokensIn !== undefined ? { tokensIn: big(patch.tokensIn) } : {}),
       ...(patch.tokensOut !== undefined ? { tokensOut: big(patch.tokensOut) } : {}),
       ...(patch.costMicroUsd !== undefined ? { costMicroUsd: big(patch.costMicroUsd) } : {}),
@@ -279,6 +288,7 @@ export class TypeOrmStore implements IStore {
       attempts: 0,
       deps: [],
       feedback: null,
+      humanRequest: null,
       complexity: 3,
       priority: 0,
       progressCommits: 0,

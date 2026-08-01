@@ -17,6 +17,19 @@ import { repoRoot } from "./env";
 
 export interface RolePower {
   model?: string;
+  /**
+   * Model per complexity tier (#12): a trivial task does not need the model a very
+   * complex one does, and the tier the planner already assigns is the signal. Keys are
+   * tiers "1".."6"; a missing tier falls through to `model`. Opt-in per role, because
+   * some roles (security, the planner) must not be quietly downgraded by an easy task.
+   */
+  modelByTier?: Record<string, string>;
+  /**
+   * Model to use instead when the primary one is not working out for this task —
+   * an experimental model that gets rate-limited or errors out (see `fable` on the
+   * security role). Applied on the NEXT attempt, so an experiment can never strand a task.
+   */
+  fallbackModel?: string;
   maxTurns?: number;
   maxUsdPerTask?: number;
 }
@@ -77,6 +90,8 @@ function stripFrontmatter(md: string): string {
 export interface RoleProfile {
   role: AgentRole;
   model: string;
+  /** The model to try instead if this one keeps failing the task (empty when none). */
+  fallbackModel: string | null;
   budgets: Budgets;
   tools: string[];
   commandAllow: string[];
@@ -88,10 +103,23 @@ export interface RoleProfile {
 /**
  * Resolve everything the driver needs to run one role: model, budgets, rights and the
  * composed system prompt (role fragment + shared skills + role skills).
+ *
+ * `complexity` picks the model within the role (a trivial task on a cheap fast model, a
+ * very complex one on the strong one) and `useFallback` swaps in the role's fallback
+ * model — the caller decides that from the task's own history, so an experimental model
+ * that keeps stalling stops being used for that task.
  */
 export function roleProfile(
   role: AgentRole,
-  overrides: { defaultModel?: string; budgets?: Budgets; dir?: string } = {},
+  overrides: {
+    defaultModel?: string;
+    budgets?: Budgets;
+    dir?: string;
+    /** The task's complexity tier (1..6), when known. */
+    complexity?: number;
+    /** Run this task on the role's fallback model instead of its primary one. */
+    useFallback?: boolean;
+  } = {},
 ): RoleProfile {
   const dir = overrides.dir ?? AGENTS_DIR;
   const manifest = loadManifest(dir);
@@ -111,9 +139,19 @@ export function roleProfile(
     .filter(Boolean)
     .join("\n\n---\n\n");
 
+  const primary =
+    (overrides.complexity !== undefined
+      ? spec?.power?.modelByTier?.[String(overrides.complexity)]
+      : undefined) ??
+    spec?.power?.model ??
+    overrides.defaultModel ??
+    "sonnet";
+  const fallback = spec?.power?.fallbackModel ?? null;
+
   return {
     role,
-    model: spec?.power?.model ?? overrides.defaultModel ?? "sonnet",
+    model: overrides.useFallback && fallback ? fallback : primary,
+    fallbackModel: fallback,
     budgets: {
       maxAttempts: base.maxAttempts,
       maxTurns: spec?.power?.maxTurns ?? base.maxTurns,
@@ -132,7 +170,11 @@ export function denylistPatterns(dir = AGENTS_DIR): string[] {
   return loadManifest(dir).denylist?.patterns ?? [];
 }
 
-/** The model each role runs on — the model router, straight from the manifest. */
+/**
+ * The DEFAULT model each role runs on, straight from the manifest. A live run resolves
+ * its model through `roleProfile` instead, which also applies the task's complexity tier
+ * and any fallback — this is the roster view, not the routing decision.
+ */
 export function modelByRole(defaultModel = "sonnet"): Record<AgentRole, string> {
   const manifest = loadManifest();
   const out = {} as Record<AgentRole, string>;

@@ -1,6 +1,7 @@
 import { AgentRole } from "../entities/enums";
 import { asComplexity, TIERS } from "./complexity";
 import { findCycle } from "./dag";
+import { plannedHumanRequest } from "./human";
 import { Plan, PlanMode, PlannedTask } from "./types";
 
 /**
@@ -36,8 +37,9 @@ export function buildPlannerPrompt(args: {
 
   const taskShape =
     '{ "key": "string, unique", "title": "string", "description": "string", "acceptance": "string", ' +
-    '"role": "planner|backend|frontend|qa|security|validator", "deps": ["keys of prerequisite tasks"], ' +
-    '"complexity": 1-6, "priority": integer }';
+    '"role": "backend|frontend|designer|qa|security", "deps": ["keys of prerequisite tasks"], ' +
+    '"complexity": 1-6, "priority": integer, ' +
+    '"human": null | { "what": "...", "url": "...", "credential": "NAME", "instructions": "..." } }';
   const contract = delta
     ? `{ "proposal": "markdown: what changes, what stays untouched, risks, how to roll back", "tasks": [ ${taskShape} ] }`
     : `{ "tasks": [ ${taskShape} ] }`;
@@ -65,6 +67,20 @@ export function buildPlannerPrompt(args: {
     "the frontend scaffold need not wait for the whole backend, and unrelated endpoints/modules",
     "should NOT depend on each other. Aim for a wide DAG — several tasks ready at once — not a",
     "long line where each task waits for the previous one.",
+    "",
+    "ROLES — `backend` and `frontend` build features; `qa` writes tests; `security` audits.",
+    "`designer` owns look & feel (design tokens, layout, hierarchy, component states, responsive",
+    "and theming) and works OVER an existing UI. Any project with a real interface should get at",
+    "least one designer task, depending on the frontend tasks it polishes — a UI that is only ever",
+    "a side effect of feature work comes out looking like one. Do not give the designer feature work.",
+    "",
+    "HUMAN-REQUIRED TASKS — some steps no agent can perform: obtaining a bot token or API key,",
+    "developer access on a vendor portal, an app review or permission grant, verifying a domain,",
+    "adding a payment method, an OAuth consent screen, an app-store upload. Plan those as their own",
+    "task with a `human` object (what to do, the URL, the credential name to paste back, numbered",
+    "instructions) and make the tasks that need it depend on it. Do NOT hide such a step inside a",
+    "coding task and do not invent a workaround: the task is parked for the operator, its dependents",
+    "wait, and the run continues around it. Everything an agent CAN do stays an ordinary task.",
   ];
   if (args.budgets) {
     rules.push(
@@ -172,6 +188,9 @@ export function parsePlan(text: string): Plan {
     // complexity is coerced to a valid tier (defaults if missing/garbage); priority
     // defaults to the task's position so an omitted field still yields a stable order.
     const priorityRaw = Number(o.priority);
+    // A `human` block parks the task for the operator instead of dispatching an agent
+    // that cannot possibly finish it (#14); a malformed one is simply ignored.
+    const humanRequest = plannedHumanRequest(o.human ?? o.humanRequest);
     tasks.push({
       key,
       title: String(o.title ?? key).trim(),
@@ -181,6 +200,7 @@ export function parsePlan(text: string): Plan {
       deps,
       complexity: asComplexity(o.complexity),
       priority: Number.isFinite(priorityRaw) ? Math.trunc(priorityRaw) : i,
+      ...(humanRequest ? { humanRequest } : {}),
     });
   }
 

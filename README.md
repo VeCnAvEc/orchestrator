@@ -75,7 +75,7 @@ frontend/                React + Vite + Tailwind + Framer Motion
   src/pages/             Projects · Tasks (kanban) · RunDetail
   e2e/                   Playwright specs driving the live board
 agents/                  Agent roster: skills, roles, rights, "power" (models)
-  manifest.json          role → skills + rights + model + budgets + denylist
+  manifest.json          role → skills + rights + model routing + budgets + denylist
 infra/                   docker-compose (postgres + redis + qdrant)
 workspace/               git repos the orchestrator builds INTO (gitignored)
 ```
@@ -90,11 +90,18 @@ workspace/               git repos the orchestrator builds INTO (gitignored)
    cycles are rejected) before anything is persisted.
 3. **Dispatch** — every task whose deps are `done` is queued. Up to
    `AGENT_CONCURRENCY` attempts run in parallel.
-4. **Execute** — a role agent (backend/frontend/qa/security) runs in its **own git
-   worktree/branch** off `main`. Isolation is enforced by git, not by the LLM. The
-   role's system prompt, tool allow-set and model come from `agents/manifest.json`.
+4. **Execute** — a role agent (backend/frontend/designer/qa/security) runs in its **own
+   git worktree/branch** off `main`. Isolation is enforced by git, not by the LLM. The
+   role's system prompt, tool allow-set and model come from `agents/manifest.json` — and
+   the model also follows the task's **complexity tier**, so a trivial task is not run on
+   the model a very complex one needs.
 5. **Gate (deterministic)** — in the worktree: `committed → typecheck → lint → test →
-   build`, fail-fast, running only the stages the target repo actually defines.
+   build`, fail-fast, running only the stages the target repo actually defines. The gate
+   is also the biggest per-attempt cost, so it narrows itself: the test stage runs only
+   the tests **related to that branch's diff**, and typecheck/lint keep a per-task
+   incremental cache between attempts. Any narrowing that cannot be proven safe (a
+   lockfile or build config in the diff, an unrecognised runner) silently becomes the
+   full command — `GATE_SCOPE=full` turns it off entirely.
    - **Pass** → merge the branch into `main` → `Task = done`.
    - **Fail** → the raw stage output becomes *feedback*, the worktree is destroyed,
      and the task is requeued with that feedback in its next prompt.
@@ -106,7 +113,14 @@ workspace/               git repos the orchestrator builds INTO (gitignored)
    landed, where it stopped and how to continue. Only work the gate rejected is thrown away.
 7. **Blocked work is surfaced, not hung** — a task whose dependency failed is marked
    failed with "Blocked: a prerequisite task failed" instead of waiting forever.
-8. **Progress** — `project.progress = done / total`; cost and tokens roll up live.
+8. **Work only a human can do is parked, not failed** — obtaining a bot token, developer
+   access on a vendor portal, an app review, a verified domain, a payment method. The
+   planner can flag such a task up front, and any agent can escalate mid-run by printing
+   a `needs-human` block. The task lands in the **"Needs you"** lane with instructions
+   (what, where, what to paste back), costs no retries, and keeps the branch it got to.
+   Whatever the operator pastes back is sealed into the credential store, and the task —
+   plus everything waiting on it — resumes. The rest of the plan runs around it meanwhile.
+9. **Progress** — `project.progress = done / total`; cost and tokens roll up live.
 
 ## Spec-driven, greenfield and brownfield
 
@@ -242,7 +256,7 @@ if you want a tighter leash.
 |---|---|
 | **Runner** | `api/orchestrator` (attempt loop) + `queue/` (inline / BullMQ dispatchers) |
 | **Agent engine** | `driver/` — swappable harness (claude CLI now; SDK/others later) |
-| **Model router** | `agents/manifest.json` `power.model` per role, read by `common/manifest.ts` |
+| **Model router** | `agents/manifest.json` `power` per role (`model`, `modelByTier`, `fallbackModel`), read by `common/manifest.ts` |
 | **Eval** | `runs` + gate results → per-role/per-model success & cost metrics |
 | **Testing** | the gate's test stage + QA agents extending the test base |
 | **Factory** | the whole spec → prod loop |

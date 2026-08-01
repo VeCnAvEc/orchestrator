@@ -11,6 +11,24 @@ export interface CommandStage {
   name: string;
   command: string;
   args: string[];
+  /**
+   * How this stage was narrowed for this run ("related to 3 changed file(s)",
+   * "incremental") — recorded on the result so a fast gate is visible, not silent.
+   */
+  scope?: string;
+  /**
+   * Args to fall back to when `args` fails. Used for the speed levers (#12): a narrowed
+   * or incremental run is an optimization, and a toolchain that does not support it must
+   * not turn that into a red gate — the plain re-run is what counts.
+   */
+  fallbackArgs?: string[];
+  /**
+   * Exit codes that mean the stage genuinely failed, so `fallbackArgs` must NOT be tried.
+   * A test runner exits 1 for "tests failed" (real — re-running the full suite would just
+   * cost minutes to reach the same verdict) but 2 or a spawn error for "I could not run",
+   * which is exactly when the plain command deserves a chance.
+   */
+  hardFailCodes?: number[];
 }
 
 /**
@@ -33,6 +51,8 @@ export interface GateStageResult {
   exitCode: number | null;
   durationMs: number;
   output: string; // trimmed stdout+stderr tail
+  /** Present when the stage ran narrowed/incremental rather than over the whole repo. */
+  scope?: string;
 }
 
 export interface GateResult {
@@ -54,17 +74,21 @@ export function npmStages(): GateStage[] {
 
 const MAX_OUTPUT = 4000;
 
-function runStage(
+/** Node package runners are .cmd shims on Windows and need a shell there. */
+const SHIMMED = new Set(["npm", "npx", "yarn", "pnpm"]);
+
+function spawnStage(
   stage: CommandStage,
+  args: string[],
   cwd: string,
   timeoutMs: number,
 ): Promise<GateStageResult> {
   return new Promise((resolve) => {
     const start = Date.now();
-    // npm is a .cmd on Windows → needs a shell there; all argv are static (no
-    // injection surface). Non-npm test stages spawn directly without a shell.
-    const useShell = process.platform === "win32" && stage.command === "npm";
-    const child = spawn(stage.command, stage.args, {
+    // The shims above need a shell on Windows; all argv are built here from the repo's
+    // own package.json and git output, never from agent-authored text.
+    const useShell = process.platform === "win32" && SHIMMED.has(stage.command);
+    const child = spawn(stage.command, args, {
       cwd,
       shell: useShell,
       windowsHide: true,
@@ -86,6 +110,7 @@ function runStage(
         exitCode: code,
         durationMs: Date.now() - start,
         output: out.trim().slice(-MAX_OUTPUT),
+        ...(stage.scope ? { scope: stage.scope } : {}),
       });
     };
     child.on("error", (e) => {
@@ -94,6 +119,22 @@ function runStage(
     });
     child.on("close", (code) => done(code));
   });
+}
+
+/**
+ * Run one command stage, retrying without the speed flags if they were the problem.
+ * A repo whose toolchain rejects `--incremental` / `--cache` must still be judged on
+ * its real output, so the plain re-run is the one that counts.
+ */
+async function runStage(
+  stage: CommandStage,
+  cwd: string,
+  timeoutMs: number,
+): Promise<GateStageResult> {
+  const first = await spawnStage(stage, stage.args, cwd, timeoutMs);
+  if (first.passed || !stage.fallbackArgs) return first;
+  if (first.exitCode !== null && stage.hardFailCodes?.includes(first.exitCode)) return first;
+  return spawnStage({ ...stage, scope: undefined }, stage.fallbackArgs, cwd, timeoutMs);
 }
 
 async function runCheckStage(stage: CheckStage, cwd: string): Promise<GateStageResult> {

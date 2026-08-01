@@ -12,6 +12,9 @@ import StatsPanel from "./StatsPanel";
 const COLUMNS: { key: string; title: string; match: (s: TaskStatus) => boolean }[] = [
   { key: "planned", title: "Planned", match: (s) => s === "planned" },
   { key: "progress", title: "In progress", match: (s) => s === "queued" || s === "running" },
+  // The lane for work no agent can finish — an external credential, access or approval.
+  // It sits before Done because it is the column the operator is meant to act on.
+  { key: "human", title: "🖐 Needs you", match: (s) => s === "needs_human" },
   { key: "done", title: "Done", match: (s) => s === "done" },
   { key: "failed", title: "Failed", match: (s) => s === "failed" },
 ];
@@ -148,6 +151,7 @@ export default function TasksPage() {
   if (!id) return null;
   const project = live.projects[id];
   const tasks = Object.values(live.tasks).filter((t) => t.projectId === id);
+  const waitingOnYou = tasks.filter((t) => t.status === "needs_human").length;
   // Metrics are aggregates, so they are refetched whenever the board moves.
   const statsVersion =
     tasks.reduce((n, t) => n + t.attempts + (t.status === "done" ? 1 : 0), 0) + (project?.doneCount ?? 0);
@@ -164,6 +168,9 @@ export default function TasksPage() {
             <p className="mt-1 text-xs text-slate-400">
               {project.doneCount}/{project.taskCount} done
               {project.failedCount > 0 && <span className="text-rose-400"> · {project.failedCount} failed</span>}
+              {waitingOnYou > 0 && (
+                <span className="text-violet-300"> · 🖐 {waitingOnYou} waiting on you</span>
+              )}
               {project.planMode === "delta" && <span className="text-sky-300"> · delta on an existing repo</span>}
             </p>
           )}
@@ -220,7 +227,7 @@ export default function TasksPage() {
 
       {id && <StatsPanel projectId={id} version={statsVersion} />}
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-4">
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-5">
         {COLUMNS.map((col) => {
           const items = tasks.filter((t) => col.match(t.status));
           return (
@@ -327,13 +334,22 @@ function TaskCard({ task, projectId }: { task: Task; projectId: string }) {
             </button>
           )}
         </div>
+        {task.status === "needs_human" && task.humanRequest && (
+          <div className="mb-2 rounded border border-violet-500/40 bg-violet-500/10 p-2 text-[11px] text-violet-200">
+            <p className="font-medium">{task.humanRequest.what}</p>
+            {task.humanRequest.credentialName && (
+              <p className="mt-1 font-mono text-violet-300">needs: {task.humanRequest.credentialName}</p>
+            )}
+            <p className="mt-1 text-violet-300/80">open the task to do it →</p>
+          </div>
+        )}
         {(task.status === "done" || task.status === "failed") && (
           <div className="mb-2 flex gap-3 text-[11px] text-slate-500">
             <span className="font-mono">{usd(task.costMicroUsd)}</span>
             <span className="font-mono">{tokens(task.tokensIn + task.tokensOut)} tok</span>
           </div>
         )}
-        {task.feedback && (
+        {task.feedback && task.status !== "needs_human" && (
           <p className={`mt-1 line-clamp-3 rounded p-2 text-[11px] ${task.status === "failed" ? "bg-rose-500/10 text-rose-200" : "bg-amber-500/10 text-amber-200"}`}>
             {task.feedback}
           </p>

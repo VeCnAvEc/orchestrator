@@ -1,9 +1,33 @@
 // View models mirroring the backend API (backend/src/api/store/types.ts).
 
-export type ProjectStatus = "intake" | "planning" | "running" | "done" | "failed" | "paused";
-export type TaskStatus = "planned" | "queued" | "running" | "done" | "failed";
+export type ProjectStatus =
+  | "intake"
+  | "planning"
+  | "running"
+  | "done"
+  | "failed"
+  | "paused"
+  | "needs_human";
+export type TaskStatus = "planned" | "queued" | "running" | "done" | "failed" | "needs_human";
 export type RunStatus = "running" | "success" | "failed" | "killed";
-export type AgentRole = "planner" | "backend" | "frontend" | "qa" | "security" | "validator";
+export type AgentRole =
+  | "planner"
+  | "backend"
+  | "frontend"
+  | "designer"
+  | "qa"
+  | "security"
+  | "validator";
+
+/** What a human must do before a parked task can continue (status `needs_human`). */
+export interface HumanRequest {
+  what: string;
+  url?: string;
+  credentialName?: string;
+  instructions?: string;
+  raisedBy: "planner" | "agent" | "human";
+  raisedAt: string;
+}
 
 export interface Project {
   id: string;
@@ -76,6 +100,8 @@ export interface Task {
   attempts: number;
   deps: string[];
   feedback: string | null;
+  /** Set when the task waits on a human (status `needs_human`). */
+  humanRequest?: HumanRequest | null;
   /** Difficulty tier (1..6); drives the task's turn/money budget. */
   complexity: number;
   /** Scheduling order within the ready set (lower first). */
@@ -115,6 +141,8 @@ export interface GateStage {
   exitCode: number | null;
   durationMs: number;
   output: string;
+  /** Set when the stage ran narrowed/incremental rather than over the whole repo (#12). */
+  scope?: string;
 }
 export interface GateResult {
   passed: boolean;

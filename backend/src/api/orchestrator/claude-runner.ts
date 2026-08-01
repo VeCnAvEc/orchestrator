@@ -16,7 +16,12 @@ import { buildPlannerPrompt, parsePlan } from "../../engine/planner";
 import { Plan, PlanMode } from "../../engine/types";
 import { AgentRole } from "../../entities/enums";
 import { roleProfile } from "../../common/manifest";
-import { provisionWorktreeDeps, resolveGateStages } from "./workspace";
+import {
+  changedFilesOnBranch,
+  ensureGateCacheDir,
+  provisionWorktreeDeps,
+  resolveGateStages,
+} from "./workspace";
 
 /**
  * Production adapters that back the engine's ports with the REAL `claude` CLI
@@ -94,19 +99,45 @@ export class ClaudeAgent implements AgentPort {
   }
 }
 
+/** What the gate needs to narrow itself to one task's work (#12). */
+export interface GateContext {
+  /** The project repo — where the per-task incremental cache lives (under `.git`). */
+  repoDir?: string;
+  taskId?: string;
+  /** `diff` narrows the test stage to the branch's diff; `full` runs everything. */
+  scope?: "diff" | "full";
+}
+
 /**
  * GatePort backed by the real gate. Stages are resolved per run from the target repo
  * (commit check + whichever of typecheck/lint/test/build it defines), so the gate
  * grows with the codebase the agents are building instead of failing on scripts that
  * do not exist yet.
+ *
+ * The stages are also *tuned* per run: the test stage is narrowed to what the task's
+ * branch actually changed, and typecheck/lint get a per-task cache that survives between
+ * attempts. Both degrade to the plain full command whenever they cannot be proven safe —
+ * the meaning of "green" never changes, only how long it takes to get there.
  */
 export class RealGate implements GatePort {
   constructor(
     private readonly base = "main",
     private readonly stages?: GateStage[],
+    private readonly ctx: GateContext = {},
   ) {}
   async run(cwd: string): Promise<GateResult> {
-    const stages = this.stages ?? (await resolveGateStages(cwd, this.base));
+    if (this.stages) return runGate({ cwd, stages: this.stages });
+    const [changedFiles, cacheDir] = await Promise.all([
+      changedFilesOnBranch(cwd, this.base).catch(() => [] as string[]),
+      this.ctx.repoDir && this.ctx.taskId
+        ? ensureGateCacheDir(this.ctx.repoDir, this.ctx.taskId)
+        : Promise.resolve(undefined),
+    ]);
+    const stages = await resolveGateStages(cwd, this.base, {
+      changedFiles,
+      cacheDir,
+      scope: this.ctx.scope ?? "diff",
+    });
     return runGate({ cwd, stages });
   }
 }
@@ -161,6 +192,8 @@ export interface PlanRunResult {
 export async function planWithAgent(args: {
   spec: string;
   repoDir: string;
+  /** Override the planner's model (used to retry on the role's fallback). */
+  model?: string;
   /** greenfield (default) or delta — a change on top of an existing codebase. */
   mode?: PlanMode;
   /** The project's constitution, if the target repo has one. */
@@ -175,8 +208,9 @@ export async function planWithAgent(args: {
   onEvent?: (e: StreamEvent) => void;
 }): Promise<PlanRunResult> {
   const profile = roleProfile(AgentRole.Planner);
+  const model = args.model ?? profile.model;
   const agent = new ClaudeAgent({
-    model: profile.model,
+    model,
     systemPrompt: profile.systemPrompt,
     tools: profile.tools,
     permissionMode: "default",
@@ -199,7 +233,7 @@ export async function planWithAgent(args: {
   const res = await agent.run({
     cwd: args.repoDir,
     prompt,
-    model: profile.model,
+    model,
     maxTurns: profile.budgets.maxTurns,
     timeoutMs: (args.maxMinutes ?? profile.budgets.maxMinutesPerRun) * 60_000,
   });
@@ -216,6 +250,6 @@ export async function planWithAgent(args: {
     costUsd: t.costUsd,
     tokensIn: t.usage.inputTokens,
     tokensOut: t.usage.outputTokens,
-    model: profile.model,
+    model,
   };
 }
