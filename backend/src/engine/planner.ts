@@ -59,6 +59,12 @@ export function buildPlannerPrompt(args: {
     "PRIORITY — an integer ordering when tasks become ready (lower runs first). Foundations",
     "(schema, config, shared types) get the lowest numbers; leaf features and final QA the highest.",
     "Dependencies still gate readiness; priority only orders tasks that are ready at the same time.",
+    "",
+    "PARALLELISM — agents run concurrently, so a chain-shaped plan wastes them. Add a dependency",
+    "ONLY when a task genuinely needs another's output. Keep independent branches parallel: e.g.",
+    "the frontend scaffold need not wait for the whole backend, and unrelated endpoints/modules",
+    "should NOT depend on each other. Aim for a wide DAG — several tasks ready at once — not a",
+    "long line where each task waits for the previous one.",
   ];
   if (args.budgets) {
     rules.push(
