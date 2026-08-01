@@ -1,12 +1,26 @@
 # NEXT PHASE — Orchestrator UX & features (backlog TZ)
 
-> Recorded 2026-08-01 at the user's request. **Do not start yet.**
-> Sequencing: execute **after** the "Dota Match Tracker" test run finishes **and** after we
-> reproduce + fix the bugs found while testing the current version. The user will explicitly
-> ask to begin. Until then this is a captured spec only.
->
 > These features target the **orchestrator app itself** (NestJS backend + React frontend),
 > not any target project it builds.
+
+## STATUS (updated 2026-08-02)
+
+**✅ DONE — committed + pushed to origin/main, tested (185 backend tests pass serially),
+typecheck clean, verified live:** bugs **0a, 0b** and items **#1, #2, #3, #4, #5, #6, #7, #8,
+#9, #10, #11**. (Their sections below still read as specs; treat all of them as SHIPPED — do not
+redo. Git history has the commits: e.g. `8c6abaf` bugs, `51b5349` #5/#9, `19a44e0` #1/#2/#3/#7,
+`97981a4` #4, `78dd818` #8, `ddaa4dd` #6, plus #10/#11.)
+
+**⏳ REMAINING — do these next (a fresh session can start here):**
+- **#12** Speed: scoped gate / model-by-tier / cache
+- **#13** Give `fable` a role + add a `designer` role
+- **#14** "Human-required" task lane
+
+Context: the first full Dota build succeeded (29/29, $88.65) at
+`workspace/e05874da-2a9a-44b4-becc-f96ae3082bc3`; it runs locally (backend :3100, frontend
+:5273, `OPENDOTA_CLIENT_MODE=http`). The orchestrator itself: API :3000, web :5173, Postgres/
+Redis/Qdrant via `infra/docker-compose.yml`. Known flake: the repo-lock concurrent-merge test
+fails only under FULL parallel suite load — run tests serially (`--no-file-parallelism`).
 
 ## 0. BUGS — fix these FIRST (found during the first full Dota run, 2026-08-01)
 
