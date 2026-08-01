@@ -2,6 +2,7 @@ import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api";
+import { TIERS, worstCaseUsd } from "../complexity";
 import { tokens, usd } from "../format";
 import { useLive } from "../live";
 import { Task, TaskStatus } from "../types";
@@ -178,6 +179,22 @@ export default function TasksPage() {
             />
             <RunControl projectId={id!} status={project.status} />
             <Stat label="Cost" value={usd(project.costMicroUsd)} />
+            {tasks.length > 0 &&
+              (() => {
+                // Honest worst-case estimate: every task hitting its tier's money cap.
+                const est = worstCaseUsd(tasks);
+                const budget = (project.budgetMicroUsd ?? 0) / 1e6;
+                const over = budget > 0 && est > budget;
+                return (
+                  <div className="flex flex-col" title="Worst case: every task hitting its complexity tier's money cap">
+                    <span className="text-[11px] uppercase tracking-wide text-slate-500">Est. worst-case</span>
+                    <span className={`font-mono text-sm ${over ? "text-amber-300" : "text-slate-200"}`}>
+                      ${est.toFixed(0)}
+                      {over && ` ⚠ > $${budget.toFixed(0)}`}
+                    </span>
+                  </div>
+                );
+              })()}
             <Stat label="Tokens" value={tokens(project.tokensIn + project.tokensOut)} />
             <div className="w-40">
               <ProgressBar value={project.progress} />
@@ -230,6 +247,42 @@ function TaskCard({ task, projectId }: { task: Task; projectId: string }) {
         <div className="mb-2 flex items-start justify-between gap-2">
           <span className="text-sm font-medium leading-tight">{task.title}</span>
           <RoleBadge role={task.role} />
+        </div>
+        <div className="mb-2 flex items-center gap-2 text-[11px]">
+          <span
+            className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-slate-400"
+            title="Scheduling priority — lower runs first"
+          >
+            #{task.priority}
+          </span>
+          <select
+            value={task.complexity}
+            disabled={busy}
+            onClick={(e) => {
+              // The card is a link; interacting with the select must not navigate.
+              e.preventDefault();
+              e.stopPropagation();
+            }}
+            onChange={async (e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              const c = Number(e.target.value);
+              setBusy(true);
+              try {
+                await api.setComplexity(task.id, c);
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="rounded border border-slate-700 bg-slate-800 px-1 py-0.5 text-[11px] text-slate-200"
+            title="Complexity tier — sets this task's turn & money budget"
+          >
+            {TIERS.map((t) => (
+              <option key={t.tier} value={t.tier}>
+                T{t.tier} {t.name} (${t.maxUsd}/{t.maxTurns}t)
+              </option>
+            ))}
+          </select>
         </div>
         <div className="mb-2 flex items-center gap-2">
           <StatusBadge status={task.status} />

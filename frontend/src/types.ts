@@ -76,6 +76,12 @@ export interface Task {
   attempts: number;
   deps: string[];
   feedback: string | null;
+  /** Difficulty tier (1..6); drives the task's turn/money budget. */
+  complexity: number;
+  /** Scheduling order within the ready set (lower first). */
+  priority: number;
+  /** Commit count on the task branch at the last attempt (progress marker). */
+  progressCommits?: number;
   tokensIn: number;
   tokensOut: number;
   costMicroUsd: number;

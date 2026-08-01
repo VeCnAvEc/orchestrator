@@ -64,6 +64,11 @@ export const api = {
     return send(`/api/tasks/${taskId}/retry`, "POST", moreUsd === undefined ? {} : { moreUsd });
   },
 
+  /** Change a task's complexity tier (1..6) live — recomputes its turn/money budget. */
+  async setComplexity(taskId: string, complexity: number): Promise<Task> {
+    return send<Task>(`/api/tasks/${taskId}/complexity`, "PATCH", { complexity });
+  },
+
   /** Revive every failed task of a project. */
   async retryFailed(projectId: string, moreUsd?: number): Promise<{ revived: number }> {
     return send(`/api/projects/${projectId}/retry-failed`, "POST", moreUsd === undefined ? {} : { moreUsd });
