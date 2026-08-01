@@ -69,6 +69,11 @@ export const api = {
     return send<Task>(`/api/tasks/${taskId}/complexity`, "PATCH", { complexity });
   },
 
+  /** Ask the in-app assistant about a task (#6). */
+  async askAssistant(taskId: string, message: string): Promise<{ answer: string }> {
+    return send(`/api/tasks/${taskId}/assistant`, "POST", { message });
+  },
+
   // ── Skills (agents/skills/*.md) ───────────────────────────
   async listSkills(): Promise<{ name: string; bytes: number; roles: string[] }[]> {
     return get("/api/skills");

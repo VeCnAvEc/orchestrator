@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Inject, NotFoundException, Param, Patch, Post } from "@nestjs/common";
-import { IsInt, IsNumber, IsOptional, Max, Min } from "class-validator";
+import { IsInt, IsNumber, IsOptional, IsString, Max, MaxLength, Min } from "class-validator";
 import { OrchestratorService } from "../orchestrator/orchestrator.service";
 import { IStore, STORE } from "../store/store.interface";
 
@@ -18,6 +18,13 @@ export class SetComplexityDto {
   @Min(1)
   @Max(6)
   complexity!: number;
+}
+
+/** A question for the in-app assistant about a task. */
+export class AssistantDto {
+  @IsString()
+  @MaxLength(4_000)
+  message!: string;
 }
 
 @Controller("api")
@@ -47,6 +54,13 @@ export class TasksController {
   async setComplexity(@Param("id") id: string, @Body() dto: SetComplexityDto) {
     if (!(await this.store.getTask(id))) throw new NotFoundException(`task ${id} not found`);
     return this.store.patchTask(id, { complexity: dto.complexity });
+  }
+
+  /** Ask the in-app AI assistant about this task (#6). */
+  @Post("tasks/:id/assistant")
+  async assistant(@Param("id") id: string, @Body() dto: AssistantDto) {
+    if (!(await this.store.getTask(id))) throw new NotFoundException(`task ${id} not found`);
+    return this.orchestrator.assistant(id, dto.message);
   }
 
   @Get("tasks/:id")

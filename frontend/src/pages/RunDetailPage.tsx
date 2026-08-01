@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
+import { api } from "../api";
 import { duration, tokens, usd } from "../format";
 import { useLive } from "../live";
 import { Run, RunEvent } from "../types";
@@ -49,6 +50,8 @@ export default function RunDetailPage() {
           )}
         </div>
       )}
+
+      <AssistantPanel taskId={taskId} />
 
       <h2 className="mb-3 text-sm font-medium text-slate-300">
         Prompts · {runs.length} attempt{runs.length === 1 ? "" : "s"}
@@ -316,6 +319,76 @@ function Line({ tone, label, children }: { tone: keyof typeof TONES; label: stri
     <div className="flex gap-2 py-0.5">
       <span className={`shrink-0 ${TONES[tone] ?? "text-slate-600"}`}>{label}</span>
       <span className="min-w-0 whitespace-pre-wrap break-words text-slate-400">{children}</span>
+    </div>
+  );
+}
+
+type QA = { q: string; a: string };
+
+/** In-app AI assistant for a task (#6): ask a question, get an answer with the task's context. */
+function AssistantPanel({ taskId }: { taskId: string }) {
+  const [open, setOpen] = useState(false);
+  const [msg, setMsg] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [history, setHistory] = useState<QA[]>([]);
+
+  async function ask() {
+    const q = msg.trim();
+    if (!q || busy) return;
+    setMsg("");
+    setBusy(true);
+    try {
+      const { answer } = await api.askAssistant(taskId, q);
+      setHistory((h) => [...h, { q, a: answer }]);
+    } catch {
+      setHistory((h) => [...h, { q, a: "(assistant failed — is the claude CLI available?)" }]);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="mb-6 rounded-xl border border-slate-800 bg-slate-900/40">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="flex w-full items-center justify-between px-4 py-2 text-sm text-slate-300"
+      >
+        <span>🤖 Ask the assistant about this task</span>
+        <span className="text-slate-500">{open ? "▾" : "▸"}</span>
+      </button>
+      {open && (
+        <div className="border-t border-slate-800 p-4">
+          {history.length > 0 && (
+            <div className="mb-3 flex flex-col gap-3">
+              {history.map((qa, i) => (
+                <div key={i} className="text-xs">
+                  <p className="text-slate-400">
+                    <span className="font-semibold text-slate-300">You:</span> {qa.q}
+                  </p>
+                  <p className="mt-1 whitespace-pre-wrap rounded-lg bg-slate-800/60 p-2 text-slate-200">{qa.a}</p>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex gap-2">
+            <input
+              value={msg}
+              onChange={(e) => setMsg(e.target.value)}
+              onKeyDown={(e) => e.key === "Enter" && void ask()}
+              placeholder="Explain this task / why did it fail / translate the feedback…"
+              disabled={busy}
+              className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm"
+            />
+            <button
+              onClick={() => void ask()}
+              disabled={busy}
+              className="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-slate-950 hover:bg-emerald-500 disabled:opacity-50"
+            >
+              {busy ? "…" : "Ask"}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

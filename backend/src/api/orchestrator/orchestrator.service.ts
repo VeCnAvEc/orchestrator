@@ -2,6 +2,7 @@ import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nest
 import { readFile, rm } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { AgentRole, ProjectStatus, RunStatus, TaskStatus } from "../../entities/enums";
+import { runAgent } from "../../driver/claude-driver";
 import { toMicroUsd } from "../../driver/stream-parser";
 import { RunUsage, StreamEvent } from "../../driver/types";
 import { git, pruneTaskWorktree, Worktree } from "../../driver/worktree";
@@ -294,6 +295,51 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       );
     }
     this.log.log(`project ${projectId} deleted`);
+  }
+
+  /**
+   * In-app AI assistant (#6): answer a human's question about ONE task, with that task's
+   * context (spec, status, attempts, feedback). One-shot, read-only (permission "plan", no
+   * tools) — it explains/translates/suggests, it does not act. Uses the Claude subscription.
+   */
+  async assistant(taskId: string, message: string): Promise<{ answer: string }> {
+    const task = await this.store.getTask(taskId);
+    if (!task) throw new Error(`task ${taskId} not found`);
+    const project = await this.store.getProject(task.projectId);
+    const runs = await this.store.listRuns(taskId);
+    const last = runs[runs.length - 1];
+    const context = [
+      `Task: ${task.title}`,
+      `Role: ${task.role} · status: ${task.status} · complexity tier ${task.complexity} · ${runs.length} attempt(s)`,
+      `Description: ${task.description}`,
+      `Acceptance: ${task.acceptance}`,
+      task.feedback ? `Latest note / how it was done: ${task.feedback}` : "",
+      last ? `Last attempt: ${last.outcome ?? last.status}, $${(last.costMicroUsd / 1e6).toFixed(2)}` : "",
+      project ? `Project: ${project.name} — ${project.spec.slice(0, 500)}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+    const prompt = [
+      "You are an assistant embedded in an agent orchestrator, helping a human understand ONE task.",
+      "Answer the user's question concisely and concretely — you may explain, translate, or suggest a",
+      "fix. Do not use tools; answer in plain text.",
+      "",
+      "## Task context",
+      context,
+      "",
+      "## User question",
+      message,
+    ].join("\n");
+    const res = await runAgent({
+      cwd: project?.repoDir ?? repoRoot,
+      prompt,
+      model: this.config.defaultModel,
+      maxTurns: 3,
+      timeoutMs: 120_000,
+      permissionMode: "plan",
+      extraArgs: ["--allowed-tools", ""], // no tools → pure Q&A
+    });
+    return { answer: res.telemetry.resultText?.trim() || "(the assistant returned no answer)" };
   }
 
   /** Resume a stopped project: schedule whatever is ready again. */
