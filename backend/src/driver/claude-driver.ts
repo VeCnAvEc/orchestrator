@@ -5,10 +5,15 @@
  *
  * Security (see agents/skills/security.md §0):
  *  - The prompt is passed via STDIN, never as a shell argument → no quoting/
- *    injection surface. On win32 we allow shell:true ONLY because every argv is a
- *    static flag (the untrusted prompt never touches the command line).
+ *    injection surface.
  *  - A stale ANTHROPIC_API_KEY is stripped from the child env — runs use the
  *    logged-in subscription.
+ *
+ * Windows note: a native `claude.exe` is spawned directly (no cmd.exe). Routing
+ * through cmd.exe caps the command line at ~8191 chars, and `--append-system-prompt`
+ * (role + skills) is ~22 KB — it overflowed with "the command line is too long".
+ * CreateProcess allows 32767 chars, which fits. Only `.cmd`/`.bat` shims still need a
+ * shell, and those are the only case where shell:true is used.
  */
 import { spawn } from "node:child_process";
 import { buildTelemetry } from "./stream-parser";
@@ -66,7 +71,11 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunResult> {
   if (opts.permissionMode) args.push("--permission-mode", opts.permissionMode);
   if (opts.extraArgs) args.push(...opts.extraArgs);
 
-  const useShell = process.platform === "win32" && !opts.argvPrefix;
+  // Only .cmd/.bat launchers need cmd.exe; a native .exe (or bare name resolving to one)
+  // must be spawned directly so the ~22 KB --append-system-prompt clears cmd.exe's
+  // ~8191-char command-line cap. See the Windows note above.
+  const useShell =
+    process.platform === "win32" && !opts.argvPrefix && /\.(cmd|bat)$/i.test(bin);
 
   const notes: string[] = [];
   let endReason: EndReason = "closed";
