@@ -34,14 +34,25 @@ export default function RunDetailPage() {
           <p className="mt-2 text-sm text-slate-400">{task.description}</p>
           <p className="mt-1 text-xs text-slate-500">Acceptance: {task.acceptance}</p>
           {task.feedback && (
-            <p className={`mt-3 rounded-lg p-3 text-xs ${task.status === "failed" ? "bg-rose-500/10 text-rose-200" : "bg-amber-500/10 text-amber-200"}`}>
-              <span className="font-semibold">Feedback:</span> {task.feedback}
+            <p
+              className={`mt-3 whitespace-pre-wrap rounded-lg p-3 text-xs ${
+                task.status === "failed"
+                  ? "bg-rose-500/10 text-rose-200"
+                  : task.status === "done"
+                    ? "bg-emerald-500/10 text-emerald-200"
+                    : "bg-amber-500/10 text-amber-200"
+              }`}
+            >
+              <span className="font-semibold">{task.status === "done" ? "How it was done:" : "Feedback:"}</span>{" "}
+              {task.feedback}
             </p>
           )}
         </div>
       )}
 
-      <h2 className="mb-3 text-sm font-medium text-slate-300">Runs ({runs.length})</h2>
+      <h2 className="mb-3 text-sm font-medium text-slate-300">
+        Prompts · {runs.length} attempt{runs.length === 1 ? "" : "s"}
+      </h2>
       <div className="flex flex-col gap-3">
         {runs.map((run) => (
           <RunRow key={run.id} run={run} />
@@ -214,12 +225,23 @@ function EventLine({ event }: { event: RunEvent }) {
     );
   }
 
+  if (event.type === "prompt") {
+    // The exact prompt sent to the agent for this attempt (#1).
+    return (
+      <Line tone="muted" label="prompt">
+        {(typeof p.text === "string" ? p.text : "").slice(0, 4000)}
+      </Line>
+    );
+  }
+
   if (event.type === "result") {
+    const summary = typeof p.result === "string" ? p.result.trim() : "";
     return (
       <Line tone={p.outcome === "ok" ? "ok" : "bad"} label="result">
         {`${p.outcome ?? ""} → ${p.decision ?? ""}${p.reason ? ` (${p.reason})` : ""} · ${p.num_turns ?? 0} turns · $${Number(
           p.total_cost_usd ?? 0,
         ).toFixed(4)}`}
+        {summary ? `\n\n${summary.slice(0, 1500)}` : ""}
       </Line>
     );
   }

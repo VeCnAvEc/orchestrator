@@ -107,7 +107,19 @@ describe("TypeOrmStore (pg-mem)", () => {
   it("deletes a project and all its tasks/runs/events (backlog #5)", async () => {
     const project = await store.createProject("P", "s", 0);
     const task = await store.createTask(store.emptyTask(project.id, { title: "t", description: "d" }));
-    const run = await store.startRun({ taskId: task.id, attempt: 1, role: AgentRole.Backend, model: "sonnet" });
+    const run = await store.startRun({
+      taskId: task.id,
+      attempt: 1,
+      role: AgentRole.Backend,
+      model: "sonnet",
+      outcome: null,
+      numTurns: 0,
+      durationMs: 0,
+      tokensIn: 0,
+      tokensOut: 0,
+      costMicroUsd: 0,
+      gateResult: null,
+    });
     await store.appendEvent(run.id, "system", { subtype: "init" });
 
     await store.deleteProject(project.id);

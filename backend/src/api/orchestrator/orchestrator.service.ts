@@ -579,9 +579,14 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
         // Simulated runs are instant; a small delay makes the board watchable.
         if (this.config.simDelayMs > 0) await sleep(this.config.simDelayMs + (attempt - 1) * 200);
       }
+      const prompt = await this.buildPrompt(task, project, run.id);
+      // Record the exact prompt sent for this attempt so the UI can show the per-task prompt
+      // list (#1). Redacted (no granted secrets) and bounded so one attempt can't bloat the DB.
+      const redact = this.redactors.get(run.id) ?? ((s: string) => s);
+      await this.store.appendEvent(run.id, "prompt", { text: redact(prompt).slice(0, 20_000) });
       res = await executeTask({
         task: { id: taskId, role: task.role, priorAttempts: task.attempts },
-        prompt: await this.buildPrompt(task, project, run.id),
+        prompt,
         model: profile.model,
         budgets,
         taskSpentUsd: task.costMicroUsd / 1e6,
@@ -629,6 +634,8 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       decision: res.decision.action,
       reason: res.decision.reason,
       branch: res.branch,
+      // The agent's own final summary of what it did — surfaced as "how the task was done" (#3).
+      ...(t.resultText ? { result: redact(t.resultText).slice(0, 4_000) } : {}),
     });
 
     // Accumulate telemetry onto the task; project spend is incremented atomically.
@@ -645,7 +652,10 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     this.releaseRun(run.id);
 
     if (res.decision.action === "merge") {
-      await this.finishTask(task, TaskStatus.Done, attempt, { feedback: null, ...totals });
+      // On success, keep the agent's own summary of what it did as the task's "how it was
+      // done" (#3) — shown on the task instead of the fix-this feedback used for failures.
+      const summary = res.telemetry.resultText ? redact(res.telemetry.resultText).trim().slice(0, 1_500) : null;
+      await this.finishTask(task, TaskStatus.Done, attempt, { feedback: summary, ...totals });
       return {};
     }
     if (res.decision.action === "retry" && !spend.exhausted) {
