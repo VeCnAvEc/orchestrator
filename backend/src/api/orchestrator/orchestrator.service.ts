@@ -1,6 +1,6 @@
 import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from "@nestjs/common";
-import { readFile } from "node:fs/promises";
-import { join } from "node:path";
+import { readFile, rm } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { AgentRole, ProjectStatus, RunStatus, TaskStatus } from "../../entities/enums";
 import { toMicroUsd } from "../../driver/stream-parser";
 import { RunUsage, StreamEvent } from "../../driver/types";
@@ -273,6 +273,27 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     }
     this.log.log(`project ${projectId} stopped (${stopped} run(s) killed)`);
     return { stopped };
+  }
+
+  /**
+   * Delete a project for good: stop any live runs, drop its rows (tasks/runs/events), and
+   * remove its workspace repo from disk. Idempotent-ish — a missing project throws upstream.
+   */
+  async deleteProject(projectId: string): Promise<void> {
+    const project = await this.store.getProject(projectId);
+    if (!project) throw new Error(`project ${projectId} not found`);
+    await this.stop(projectId).catch(() => undefined); // kill live agents + clear inflight
+    const repoDir = project.repoDir;
+    await this.store.deleteProject(projectId);
+    // Only remove a repo that lives under our workspace dir — never something an adopted
+    // brownfield project pointed at (that's the user's own code). workspaceDir is absolute.
+    const wsRoot = resolve(this.config.workspaceDir);
+    if (repoDir && resolve(repoDir).startsWith(wsRoot)) {
+      await rm(repoDir, { recursive: true, force: true }).catch((e) =>
+        this.log.warn(`workspace cleanup for ${projectId} failed: ${(e as Error).message}`),
+      );
+    }
+    this.log.log(`project ${projectId} deleted`);
   }
 
   /** Resume a stopped project: schedule whatever is ready again. */

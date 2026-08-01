@@ -26,6 +26,8 @@ export interface IStore {
   listProjects(): Promise<ProjectView[]>;
   getProject(id: string): Promise<ProjectView | undefined>;
   patchProject(id: string, patch: Partial<ProjectView>): Promise<ProjectView>;
+  /** Delete a project and all its tasks/runs/events. */
+  deleteProject(id: string): Promise<void>;
 
   createTask(t: NewTask): Promise<TaskView>;
   listTasks(projectId: string): Promise<TaskView[]>;

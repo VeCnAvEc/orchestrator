@@ -196,6 +196,21 @@ export default function TasksPage() {
                 );
               })()}
             <Stat label="Tokens" value={tokens(project.tokensIn + project.tokensOut)} />
+            <div className="flex flex-col">
+              <span className="text-[11px] uppercase tracking-wide text-slate-500">Budget</span>
+              <button
+                title="Raise the project budget"
+                onClick={async () => {
+                  const cur = (project.budgetMicroUsd ?? 0) / 1e6;
+                  const input = prompt(`Raise project budget (USD). Current: $${cur.toFixed(0)}`, String(Math.ceil(cur)));
+                  const val = input == null ? NaN : Number(input);
+                  if (Number.isFinite(val) && val > 0) await api.setBudget(id!, val);
+                }}
+                className="text-left font-mono text-sm text-slate-200 hover:text-emerald-300"
+              >
+                {usd(project.budgetMicroUsd)} <span className="text-[11px] text-slate-500">↑</span>
+              </button>
+            </div>
             <div className="w-40">
               <ProgressBar value={project.progress} />
             </div>

@@ -98,6 +98,26 @@ describe("TypeOrmStore (pg-mem)", () => {
     expect(seen).toContain("task.updated");
   });
 
+  it("raises a project's budget (backlog #9)", async () => {
+    const project = await store.createProject("P", "s", 10_000_000);
+    const raised = await store.patchProject(project.id, { budgetMicroUsd: 60_000_000 });
+    expect(raised.budgetMicroUsd).toBe(60_000_000);
+  });
+
+  it("deletes a project and all its tasks/runs/events (backlog #5)", async () => {
+    const project = await store.createProject("P", "s", 0);
+    const task = await store.createTask(store.emptyTask(project.id, { title: "t", description: "d" }));
+    const run = await store.startRun({ taskId: task.id, attempt: 1, role: AgentRole.Backend, model: "sonnet" });
+    await store.appendEvent(run.id, "system", { subtype: "init" });
+
+    await store.deleteProject(project.id);
+
+    expect(await store.getProject(project.id)).toBeUndefined();
+    expect(await store.listTasks(project.id)).toHaveLength(0);
+    expect(await store.listRuns(task.id)).toHaveLength(0);
+    expect(await store.listEvents(run.id)).toHaveLength(0);
+  });
+
   // NOTE: the transactional budget (`addSpend`) is verified against a REAL Postgres in
   // test/postgres.integration.test.ts — pg-mem string-concatenates bigint arithmetic
   // ("0" + 500 → "0500"), so it cannot validate money math.

@@ -90,8 +90,18 @@ export const api = {
   },
 
   /** Project policy — today: whether agents may push. */
-  async setPolicy(projectId: string, policy: { allowPush?: boolean }): Promise<Project> {
+  async setPolicy(projectId: string, policy: { allowPush?: boolean; budgetUsd?: number }): Promise<Project> {
     return send<Project>(`/api/projects/${projectId}/policy`, "PATCH", policy);
+  },
+
+  /** Raise (or lower) a project's money budget on the fly. */
+  async setBudget(projectId: string, budgetUsd: number): Promise<Project> {
+    return send<Project>(`/api/projects/${projectId}/policy`, "PATCH", { budgetUsd });
+  },
+
+  /** Delete a project for good (stops it, drops its data + repo). */
+  async deleteProject(projectId: string): Promise<void> {
+    await fetch(`/api/projects/${projectId}`, { method: "DELETE" });
   },
 
   async createProject(input: {

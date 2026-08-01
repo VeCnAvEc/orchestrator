@@ -91,6 +91,17 @@ export class StoreService implements IStore {
     return p;
   }
 
+  async deleteProject(id: string): Promise<void> {
+    for (const task of [...this.tasks.values()].filter((t) => t.projectId === id)) {
+      for (const run of [...this.runs.values()].filter((r) => r.taskId === task.id)) {
+        this.events.delete(run.id);
+        this.runs.delete(run.id);
+      }
+      this.tasks.delete(task.id);
+    }
+    this.projects.delete(id);
+  }
+
   private recomputeProject(p: ProjectView) {
     const tasks = this.tasksOf(p.id);
     p.taskCount = tasks.length;

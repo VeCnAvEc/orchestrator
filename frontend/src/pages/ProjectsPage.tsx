@@ -15,12 +15,19 @@ export default function ProjectsPage() {
   const live = useLive();
   const nav = useNavigate();
   const [open, setOpen] = useState(false);
+  const [deleted, setDeleted] = useState<Set<string>>(new Set());
 
   useEffect(() => live.ensureProjects(), []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const projects = Object.values(live.projects).sort((a, b) =>
-    b.createdAt.localeCompare(a.createdAt),
-  );
+  const projects = Object.values(live.projects)
+    .filter((p) => !deleted.has(p.id))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+  async function onDelete(id: string, name: string) {
+    if (!confirm(`Delete project "${name}"? This removes its tasks, runs and repo — cannot be undone.`)) return;
+    setDeleted((d) => new Set(d).add(id)); // hide immediately
+    await api.deleteProject(id).catch(() => setDeleted((d) => { const n = new Set(d); n.delete(id); return n; }));
+  }
 
   return (
     <div className="mx-auto max-w-6xl px-6 py-8">
@@ -63,7 +70,20 @@ export default function ProjectsPage() {
                       </span>
                     )}
                   </h2>
-                  <StatusBadge status={p.status} />
+                  <div className="flex items-center gap-2">
+                    <StatusBadge status={p.status} />
+                    <button
+                      title="Delete project"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void onDelete(p.id, p.name);
+                      }}
+                      className="rounded border border-slate-700 px-1.5 py-0.5 text-[11px] text-slate-400 hover:border-rose-600 hover:text-rose-300"
+                    >
+                      ✕
+                    </button>
+                  </div>
                 </div>
                 <div className="mb-2 flex items-center justify-between text-xs text-slate-400">
                   <span>

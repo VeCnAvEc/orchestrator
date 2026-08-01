@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { DataSource, Repository } from "typeorm";
+import { DataSource, In, Repository } from "typeorm";
 import { QueryDeepPartialEntity } from "typeorm/query-builder/QueryPartialEntity";
 import { Event } from "../../entities/event.entity";
 import { Project } from "../../entities/project.entity";
@@ -162,6 +162,24 @@ export class TypeOrmStore implements IStore {
     if (!view) throw new Error(`project ${id} not found`);
     this.emit({ kind: "project.updated", project: view });
     return view;
+  }
+
+  async deleteProject(id: string): Promise<void> {
+    // Delete children before the project in one transaction (works regardless of FK cascade).
+    await this.ds.transaction(async (m) => {
+      const taskIds = (await m.getRepository(Task).find({ where: { projectId: id }, select: { id: true } })).map(
+        (t) => t.id,
+      );
+      if (taskIds.length) {
+        const runIds = (
+          await m.getRepository(Run).find({ where: { taskId: In(taskIds) }, select: { id: true } })
+        ).map((r) => r.id);
+        if (runIds.length) await m.getRepository(Event).delete({ runId: In(runIds) });
+        await m.getRepository(Run).delete({ taskId: In(taskIds) });
+        await m.getRepository(Task).delete({ projectId: id });
+      }
+      await m.getRepository(Project).delete({ id });
+    });
   }
 
   /**

@@ -2,7 +2,9 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
+  HttpCode,
   Inject,
   NotFoundException,
   Param,
@@ -13,6 +15,7 @@ import { IsBoolean, IsNumber, IsOptional, Max, Min } from "class-validator";
 import { OrchestratorService } from "../orchestrator/orchestrator.service";
 import { RepoAdoptionError } from "../orchestrator/workspace";
 import { IStore, STORE } from "../store/store.interface";
+import { ProjectView } from "../store/types";
 import { CreateProjectDto } from "./dto";
 import { computeStats } from "./stats";
 
@@ -21,6 +24,13 @@ export class UpdateProjectPolicyDto {
   @IsOptional()
   @IsBoolean()
   allowPush?: boolean;
+
+  /** Raise (or lower) the project's money budget on the fly, in USD. */
+  @IsOptional()
+  @IsNumber()
+  @Min(0)
+  @Max(10_000)
+  budgetUsd?: number;
 }
 
 /** Reviving work costs money, so the extra allowance is explicit and bounded. */
@@ -72,12 +82,24 @@ export class ProjectsController {
    * pushing is the one agent action that leaves the machine, so it is explicit,
    * per project, and off until a human turns it on.
    */
+  /** Delete a project for good: stops it, drops its tasks/runs/events, removes its repo. */
+  @Delete(":id")
+  @HttpCode(204)
+  async remove(@Param("id") id: string): Promise<void> {
+    if (!(await this.store.getProject(id))) throw new NotFoundException(`project ${id} not found`);
+    await this.orchestrator.deleteProject(id);
+  }
+
   @Patch(":id/policy")
   async policy(@Param("id") id: string, @Body() dto: UpdateProjectPolicyDto) {
     if (!(await this.store.getProject(id))) throw new NotFoundException(`project ${id} not found`);
-    return this.store.patchProject(id, {
+    const patch: Partial<ProjectView> = {
       ...(dto.allowPush !== undefined ? { allowPush: dto.allowPush } : {}),
-    });
+      ...(dto.budgetUsd !== undefined ? { budgetMicroUsd: Math.round(dto.budgetUsd * 1_000_000) } : {}),
+    };
+    // Raising the cap lifts the ceiling for tasks not yet dispatched; tasks already failed on the
+    // budget stop are revived with POST /:id/retry-failed (which now succeeds under the new cap).
+    return this.store.patchProject(id, patch);
   }
 
   /** Stop the project: no new dispatch, and whatever is running right now is killed. */

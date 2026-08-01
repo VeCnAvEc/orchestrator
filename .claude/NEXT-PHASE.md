@@ -10,7 +10,9 @@
 
 ## 0. BUGS — fix these FIRST (found during the first full Dota run, 2026-08-01)
 
-### 0a. Worktree dep provisioning misses npm-workspace sub-packages
+> ✅ DONE 2026-08-02 (commit 8c6abaf): both 0a and 0b fixed with regression tests.
+
+### 0a. Worktree dep provisioning misses npm-workspace sub-packages ✅ DONE
 `ensureRepoDeps` (backend/src/api/orchestrator/workspace.ts) hashes only the ROOT
 `package.json` + `package-lock.json` to decide whether to re-install. In an npm workspace the
 target project builds, dependencies added to a sub-package (e.g. `frontend/package.json`) do
