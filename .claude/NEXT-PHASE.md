@@ -3,10 +3,14 @@
 > These features target the **orchestrator app itself** (NestJS backend + React frontend),
 > not any target project it builds.
 
-## STATUS (updated 2026-08-02)
+## STATUS (updated 2026-08-03)
 
-**Bugs 0a, 0b and items #1–#14 are shipped. #15 is OPEN** (added 2026-08-02 — `writeScope`
-is declared in the manifest and enforced nowhere; read it before trusting role boundaries).
+**Bugs 0a, 0b and items #1–#14 are shipped. #15 and #16 are OPEN.**
+- **#15** — `writeScope` is declared in the manifest and enforced nowhere; read it before
+  trusting role boundaries.
+- **#16** — a hard-killed daemon leaves live agents whose worktree the next attempt deletes.
+  It cost a finished task's work on the arbitrage run. **Until it is fixed: press Stop on the
+  board before restarting the API during a real run.**
 
 Shipped after #14, on the same branch (`feat/backlog-12-13-14`):
 - **The model on every task card** — `task.model` is stamped when an attempt starts and
@@ -268,6 +272,49 @@ Options, roughly in order of how much they promise:
 Whatever is chosen, the acceptance test is the same: a designer agent attempting to write
 outside its scope is stopped (or the field is gone), and the check does not fire on a repo
 whose layout differs from the manifest author's assumptions.
+
+## 16. A hard-killed daemon leaves live agents whose worktree the next attempt deletes
+Found 2026-08-03, on the arbitrage run. Cost one task's completed work.
+
+**What happened.** The API was killed with `taskkill /F` mid-run to pick up a fix. That does
+not kill the spawned `claude` children — they keep working. The new instance's snapshot
+recovery re-enqueued the in-flight tasks; the fresh attempt called `createWorktree`, which
+force-removes and `rm -rf`s any worktree registered for that task id — **out from under the
+agent still writing into it**. The agent watched `.git`, `apps/`, `crates/` and `Cargo.toml`
+disappear mid-session, finished its implementation, and then could not commit a line of it.
+Gate failed at `committed` with "No commits on this task branch"; the agent escalated to
+`needs_human` blaming the neighbouring fixture worktrees, which was wrong.
+
+**Evidence:** three runs of task `7b275680…`, all recorded as `attempt: 1`, overlapping in
+time, two of them still `running` with no `endedAt`. The worktree ended up on the mkdtemp
+fallback path (`bos-wt-yZID09/`) because `git worktree add` at the stable path failed after
+the wipe. Branch `task/7b275680…` sat at a main commit with nothing of its own.
+
+**Why the obvious fix does not work.** Making the "clear the stable path" step go through
+git instead of `rm -rf` (checking `listWorktrees` first) is ineffective: the self-heal loop
+at the top of `createWorktree` has *already* done `worktree remove --force` + `rm -rf` for
+that task id by then. Both call sites are deliberately destructive, and for a good reason —
+a crashed daemon really does leave stale worktrees that block `worktree add`.
+
+The real problem is that **"stale from a crash" and "live agent orphaned by a kill" are
+indistinguishable from the filesystem**. Options:
+
+1. **Heartbeat file.** The run writes `.bos-run` (pid + timestamp) into its worktree and
+   refreshes it every few seconds. Before wiping, a fresh heartbeat means "somebody is in
+   there": take the mkdtemp fallback path instead of destroying it, and log loudly. Cheap,
+   no cross-process coordination, and it degrades correctly — a stale file is just old.
+2. **Kill the children with the parent.** A Windows job object (or process group + a
+   `SIGTERM` handler that awaits `onModuleDestroy`) so no agent outlives the daemon. Does
+   not help against `/F`, which is the case that actually happened.
+3. **Refuse to re-dispatch what may still be running.** Recovery could park a task whose run
+   row is `running` with a recent `startedAt` instead of re-enqueueing it, and let a human
+   decide. Safe, but it makes an ordinary crash need an operator.
+
+1 is the one worth building; 2 is worth having anyway.
+
+**Until then, the procedure is:** do not hard-kill the API while a real run is in flight.
+Press **Stop** on the board first (it aborts the agents through their AbortSignal), then
+restart, then **Resume**. A restart between runs is fine.
 
 ---
 ### Notes for when we start
