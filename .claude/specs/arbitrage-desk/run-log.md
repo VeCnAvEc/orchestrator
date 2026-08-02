@@ -216,3 +216,35 @@ the run at roughly **$138** — within a couple of dollars of the $140 pause thr
 watcher's pause and the work running out are likely to happen at nearly the same moment.
 Whichever arrives first, the outcome is the same: ~26 of 62 tasks done, everything behind
 `apps/api` untouched.
+
+## 01:42 — the revive prediction came true, to the dollar
+
+Recorded at 00:17: *"the EVM task came back with a $12 cap against $13.15 already spent — its
+next attempt is certain to run, spend more, and fail on the same check. Expect roughly
+another $5–7 gone for nothing."*
+
+What happened: it ran, took 54 turns, spent **$3.75**, **passed all ten gate stages again**,
+and failed on `task budget exhausted ($16.8993 ≥ $12)`.
+
+So that is **three** discarded green results tonight, not two:
+
+| task | attempt cost | gate | total spent | verdict |
+|---|---|---|---|---|
+| EVM chain adapter | $7.38 | all green | $13.15 | failed on cap |
+| apps/api (NestJS scaffold) | $6.32 | all green | $14.38 | failed on cap |
+| EVM chain adapter, revived | $3.75 | all green | $16.90 | failed on cap |
+
+**$31.28 of gate-verified work discarded**, out of $91.31 spent — a third of everything this
+run has cost. And the same code has now been written and verified twice for the EVM adapter
+and three times for the API scaffold.
+
+The revive path deserves its own line in #17: granting `+$4` to a task already `$5.15` over
+its cap cannot help by construction, and the board offers that button as if it could. It
+should either raise the cap above what the task has already spent, or refuse and say why.
+
+## Where it is heading
+
+Six tasks alive, one running. The run stalls at roughly **23 of 62**, not the 26 predicted
+at 01:20 — the EVM adapter falling out took its three dependents with it. Spend will land
+near **$110**, comfortably under the $140 threshold, so the pause will probably never fire:
+the run will simply run out of reachable work.
