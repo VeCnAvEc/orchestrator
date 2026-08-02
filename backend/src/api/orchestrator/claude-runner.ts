@@ -77,13 +77,14 @@ export class ClaudeAgent implements AgentPort {
 
   run(input: AgentRunInput): Promise<RunResult> {
     const extraArgs: string[] = [];
-    if (this.opts.systemPrompt) extraArgs.push("--append-system-prompt", this.opts.systemPrompt);
     if (this.opts.tools?.length) extraArgs.push("--allowed-tools", this.opts.tools.join(","));
     if (this.opts.denylist !== false) extraArgs.push("--settings", denyHookSettings());
 
     return runAgent({
       cwd: input.cwd,
       prompt: input.prompt,
+      // The driver writes this to a file; it is far too large for argv.
+      systemPrompt: this.opts.systemPrompt,
       model: input.model ?? this.opts.model,
       maxTurns: input.maxTurns,
       timeoutMs: input.timeoutMs,

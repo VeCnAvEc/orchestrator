@@ -8,6 +8,22 @@ process.stdin.resume();
 process.stdin.on("data", () => {});
 process.stdin.on("error", () => {});
 
+// Optional: record how we were invoked, so a test can assert what reached the CLI —
+// including the system prompt, which arrives as a file path rather than an argv value.
+if (process.env.FAKE_ARGV_OUT) {
+  const { readFileSync, writeFileSync } = await import("node:fs");
+  const i = process.argv.indexOf("--append-system-prompt-file");
+  const file = i >= 0 ? process.argv[i + 1] : null;
+  writeFileSync(
+    process.env.FAKE_ARGV_OUT,
+    JSON.stringify({
+      argv: process.argv.slice(2),
+      systemPromptFile: file,
+      systemPrompt: file ? readFileSync(file, "utf8") : null,
+    }),
+  );
+}
+
 const scenario = process.env.FAKE_SCENARIO || "success";
 const out = (obj) => process.stdout.write(JSON.stringify(obj) + "\n");
 

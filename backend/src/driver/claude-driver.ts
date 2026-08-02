@@ -10,20 +10,37 @@
  *    logged-in subscription.
  *
  * Windows note: a native `claude.exe` is spawned directly (no cmd.exe). Routing
- * through cmd.exe caps the command line at ~8191 chars, and `--append-system-prompt`
- * (role + skills) is ~22 KB — it overflowed with "the command line is too long".
- * CreateProcess allows 32767 chars, which fits. Only `.cmd`/`.bat` shims still need a
- * shell, and those are the only case where shell:true is used.
+ * through cmd.exe caps the command line at ~8191 chars. CreateProcess itself caps at
+ * 32767, which is why the system prompt does NOT travel in argv — see `systemPrompt`
+ * below. Only `.cmd`/`.bat` shims still need a shell, and those are the only case where
+ * shell:true is used.
  */
 import { spawn } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { buildTelemetry } from "./stream-parser";
 import { RunResult, StreamEvent } from "./types";
 
 export interface RunAgentOptions {
   /** Working directory — normally the task's git worktree. */
   cwd: string;
-  /** The agent prompt (role + skills + task + prior feedback). Sent via stdin. */
+  /** The agent prompt (task + prior feedback + recalled memory). Sent via stdin. */
   prompt: string;
+  /**
+   * Role prompt + skills + constitution, appended to the CLI's own system prompt.
+   *
+   * Written to a temp file and passed as `--append-system-prompt-file`, never as an argv
+   * value. It used to ride in argv, which worked only while it stayed under the operating
+   * system's command-line cap — Windows' CreateProcess allows 32767 characters, and the
+   * moment a project added its own skills on top of the role's, the planner blew past it
+   * and every run died with `spawn ENAMETOOLONG` before the agent started. A limit that
+   * scales with how much instruction an operator writes is not a limit to live near.
+   *
+   * The file lives in a private temp dir outside every repository (so it cannot be
+   * committed) and is removed when the run ends.
+   */
+  systemPrompt?: string;
   /** Model alias for the router (e.g. "opus" | "sonnet" | "haiku"). */
   model?: string;
   /** Hard cap on agent turns. */
@@ -57,6 +74,14 @@ function sanitizedEnv(extra?: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   return env;
 }
 
+/** A private directory outside every repo, holding one run's system prompt file. */
+async function writeSystemPrompt(text: string): Promise<{ path: string; dir: string }> {
+  const dir = await mkdtemp(join(tmpdir(), "bos-agent-"));
+  const path = join(dir, "system-prompt.md");
+  await writeFile(path, text, { encoding: "utf8", mode: 0o600 });
+  return { path, dir };
+}
+
 export async function runAgent(opts: RunAgentOptions): Promise<RunResult> {
   const bin = opts.bin ?? process.env.CLAUDE_BIN ?? "claude";
   const args = [
@@ -69,6 +94,14 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunResult> {
   if (opts.model) args.push("--model", opts.model);
   if (opts.maxTurns) args.push("--max-turns", String(opts.maxTurns));
   if (opts.permissionMode) args.push("--permission-mode", opts.permissionMode);
+
+  // By file, not by argv: see the note on `systemPrompt`.
+  let promptDir: string | null = null;
+  if (opts.systemPrompt) {
+    const written = await writeSystemPrompt(opts.systemPrompt);
+    promptDir = written.dir;
+    args.push("--append-system-prompt-file", written.path);
+  }
   if (opts.extraArgs) args.push(...opts.extraArgs);
 
   // Only .cmd/.bat launchers need cmd.exe; a native .exe (or bare name resolving to one)
@@ -135,6 +168,9 @@ export async function runAgent(opts: RunAgentOptions): Promise<RunResult> {
     const finalize = (code: number | null) => {
       if (timer) clearTimeout(timer);
       opts.signal?.removeEventListener("abort", onAbort);
+      // The prompt file outlives nothing: the run is over, and a stray copy of the role's
+      // instructions in the temp dir helps no one.
+      if (promptDir) void rm(promptDir, { recursive: true, force: true }).catch(() => undefined);
       if (lineBuf.trim()) flushLine(lineBuf);
       if (stderr.trim()) notes.push(`stderr: ${stderr.trim().slice(0, 500)}`);
       const { telemetry, notes: parseNotes } = buildTelemetry(stdout, code);
