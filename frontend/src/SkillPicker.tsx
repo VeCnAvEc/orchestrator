@@ -16,37 +16,91 @@ function slug(raw: string): string {
 }
 
 /**
+ * Roles the manifest already gives a skill to. The API reports `(all roles)` for the
+ * shared skills every agent carries.
+ */
+function coveredRoles(manifestRoles: string[] | undefined): Set<AgentRole> {
+  if (!manifestRoles?.length) return new Set();
+  if (manifestRoles.includes("(all roles)")) return new Set(ROLES);
+  return new Set(manifestRoles.filter((r): r is AgentRole => (ROLES as string[]).includes(r)));
+}
+
+/**
  * Which roles a skill is given to. Empty means every role — that is the common case, so
  * it is the default and reads as one chip rather than seven.
+ *
+ * `covered` are the roles that already carry this skill from `agents/manifest.json`.
+ * Picking one of those adds nothing to that role's prompt (the composer drops the
+ * duplicate), so they are marked rather than silently accepted.
  */
-function RolePicker({ roles, onChange }: { roles: AgentRole[]; onChange: (r: AgentRole[]) => void }) {
+function RolePicker({
+  roles,
+  covered,
+  onChange,
+}: {
+  roles: AgentRole[];
+  covered?: Set<AgentRole>;
+  onChange: (r: AgentRole[]) => void;
+}) {
   const all = roles.length === 0;
+  const has = (r: AgentRole) => covered?.has(r) ?? false;
+  const target = all ? ROLES : roles;
+  const adds = target.filter((r) => !has(r));
+
   return (
-    <div className="flex flex-wrap items-center gap-1">
-      <button
-        type="button"
-        onClick={() => onChange([])}
-        className={`rounded px-1.5 py-0.5 text-[10px] ring-1 ring-inset ${
-          all ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/40" : "text-slate-500 ring-slate-700 hover:text-slate-300"
-        }`}
-      >
-        all roles
-      </button>
-      {ROLES.map((r) => {
-        const on = roles.includes(r);
-        return (
-          <button
-            key={r}
-            type="button"
-            onClick={() => onChange(on ? roles.filter((x) => x !== r) : [...roles, r])}
-            className={`rounded px-1.5 py-0.5 font-mono text-[10px] ring-1 ring-inset ${
-              on ? "bg-sky-500/15 text-sky-300 ring-sky-500/40" : "text-slate-600 ring-slate-800 hover:text-slate-400"
-            }`}
-          >
-            {r}
-          </button>
-        );
-      })}
+    <div className="flex flex-col gap-1">
+      <div className="flex flex-wrap items-center gap-1">
+        <button
+          type="button"
+          onClick={() => onChange([])}
+          className={`rounded px-1.5 py-0.5 text-[10px] ring-1 ring-inset ${
+            all
+              ? "bg-emerald-500/15 text-emerald-300 ring-emerald-500/40"
+              : "text-slate-500 ring-slate-700 hover:text-slate-300"
+          }`}
+        >
+          all roles
+        </button>
+        {ROLES.map((r) => {
+          const on = roles.includes(r);
+          const already = has(r);
+          return (
+            <button
+              key={r}
+              type="button"
+              title={already ? `${r} already carries this skill from the manifest` : undefined}
+              onClick={() => onChange(on ? roles.filter((x) => x !== r) : [...roles, r])}
+              className={`rounded px-1.5 py-0.5 font-mono text-[10px] ring-1 ring-inset ${
+                on
+                  ? already
+                    ? "bg-slate-700/40 text-slate-400 ring-slate-600 line-through"
+                    : "bg-sky-500/15 text-sky-300 ring-sky-500/40"
+                  : already
+                    ? "text-slate-700 ring-slate-800/60"
+                    : "text-slate-600 ring-slate-800 hover:text-slate-400"
+              }`}
+            >
+              {/* Decoration only: the button's accessible name stays the role. */}
+              {already && <span aria-hidden="true">✓</span>}
+              {r}
+            </button>
+          );
+        })}
+      </div>
+      {covered && covered.size > 0 && (
+        <p className="text-[10px] text-slate-500">
+          {adds.length === 0 ? (
+            <span className="text-amber-400/80">
+              adds nothing — every role selected already carries this skill
+            </span>
+          ) : (
+            <>
+              reaches <span className="font-mono text-slate-400">{adds.join(", ")}</span>
+              {adds.length < target.length && " (the rest already have it)"}
+            </>
+          )}
+        </p>
+      )}
     </div>
   );
 }
@@ -113,6 +167,8 @@ export default function SkillPicker({
           )}
           {library.map((s) => {
             const picked = byName(s.name);
+            const covered = coveredRoles(s.roles);
+            const everyone = covered.size === ROLES.length;
             return (
               <div key={s.name} className="border-b border-slate-800/70 px-3 py-2 last:border-b-0">
                 <label className="flex cursor-pointer items-center gap-2">
@@ -120,9 +176,28 @@ export default function SkillPicker({
                   <span className="font-mono text-xs text-slate-200">{s.name}</span>
                   <span className="text-[10px] text-slate-600">{(s.bytes / 1024).toFixed(1)}kb</span>
                 </label>
+                {/* What the roster already does with this skill, so "do I need to pick it?"
+                    is answerable here instead of by reading agents/manifest.json. */}
+                <p className="mt-0.5 pl-6 text-[10px] text-slate-500">
+                  {covered.size === 0 ? (
+                    <span className="text-slate-400">
+                      not wired to any role — pick it here to use it
+                    </span>
+                  ) : everyone ? (
+                    <>already carried by <span className="text-slate-400">every role</span></>
+                  ) : (
+                    <>
+                      already carried by <span className="font-mono text-slate-400">{[...covered].join(", ")}</span>
+                    </>
+                  )}
+                </p>
                 {picked && (
                   <div className="mt-1.5 pl-6">
-                    <RolePicker roles={picked.roles ?? []} onChange={(r) => setRoles(s.name, r)} />
+                    <RolePicker
+                      roles={picked.roles ?? []}
+                      covered={covered}
+                      onChange={(r) => setRoles(s.name, r)}
+                    />
                   </div>
                 )}
               </div>

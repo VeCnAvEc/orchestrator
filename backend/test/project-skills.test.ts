@@ -77,6 +77,46 @@ describe("project skills in the system prompt", () => {
       roleProfile(AgentRole.Qa).systemPrompt,
     );
   });
+
+  /**
+   * Picking a library skill the role already carries is the easy mistake to make in the
+   * picker, and it is not free: the same markdown would ride in the prompt twice, on every
+   * run of every such task. `blockchain.md` alone is ~8kb.
+   */
+  it("does not send the same skill twice when the role already carries it", () => {
+    // The manifest gives `blockchain` to the backend role.
+    const body = librarySkillContent("blockchain");
+    expect(body.length).toBeGreaterThan(0);
+
+    const bare = roleProfile(AgentRole.Backend);
+    const picked = roleProfile(AgentRole.Backend, {
+      projectSkills: [{ name: "blockchain", content: body }],
+    });
+
+    expect(picked.systemPrompt).toBe(bare.systemPrompt);
+    const occurrences = picked.systemPrompt.split(body).length - 1;
+    expect(occurrences).toBe(1);
+  });
+
+  it("still reaches a role the manifest left out", () => {
+    // The planner is not given `blockchain` by the manifest — this is the case the picker
+    // exists for, and it must survive the dedup.
+    const body = librarySkillContent("blockchain");
+    const planner = roleProfile(AgentRole.Planner, {
+      projectSkills: [{ name: "blockchain", content: body }],
+    });
+    expect(planner.systemPrompt).toContain(body);
+    expect(planner.systemPrompt).toMatch(/## Project skills \(this project only/);
+  });
+
+  it("keeps a project's own skill that merely shares a name with a library one", () => {
+    // Same name, different material: dedup is by content, so the project's text survives.
+    const mine = roleProfile(AgentRole.Backend, {
+      projectSkills: [{ name: "blockchain", content: "On this project, chain I/O lives in TypeScript." }],
+    });
+    expect(mine.systemPrompt).toContain("On this project, chain I/O lives in TypeScript.");
+    expect(mine.systemPrompt).toContain(librarySkillContent("blockchain"));
+  });
 });
 
 describe("the store keeps a project's skills", () => {

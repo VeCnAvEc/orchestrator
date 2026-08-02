@@ -197,9 +197,16 @@ export function roleProfile(
 
   // Project skills are a separate, clearly labelled block: an agent must be able to tell
   // "this is how this project works" from "this is how your role always works".
+  //
+  // Deduplicated against what the role already carries, by CONTENT rather than by name.
+  // Picking a library skill the manifest already gives this role would otherwise send the
+  // same markdown twice in one prompt — paid for on every run of every such task, and
+  // `blockchain.md` alone is 8kb. Comparing text (not names) keeps a project's own skill
+  // that happens to share a name with a library one, because that is different material.
+  const alreadyCarried = new Set(skills);
   const projectSkills = (overrides.projectSkills ?? [])
     .map((s) => ({ name: s.name, body: stripFrontmatter(s.content).trim() }))
-    .filter((s) => s.body);
+    .filter((s) => s.body && !alreadyCarried.has(s.body));
 
   const systemPrompt = [
     rolePrompt,
