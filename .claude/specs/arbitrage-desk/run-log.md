@@ -1,0 +1,51 @@
+# Overnight watch — Cross-Venue Arbitrage Desk
+
+Project `e2feb1ac-fa7d-4f35-a937-0105d974fca2`. Nothing was fixed during the night; this
+is observation only.
+
+## Standing orders for the watch
+
+- Pause the project at **$140** spent ($20 of headroom under the $160 cap, for work already
+  in flight when the stop lands). The watcher does this itself rather than waiting to be told.
+- Report any failure that is a **cause** rather than a casualty, and investigate it.
+- Report anything that lands in the **"Needs you"** lane — that is a full stop until morning.
+- Report the run ending, however it ends. Silence is not success.
+
+## State when the watch started (03:0x)
+
+| | |
+|---|---|
+| Status | running (resumed) |
+| Tasks | 7 done · 2 running · 10 queued · 43 planned · **0 failed** |
+| Spend | **$33.32** of $160 |
+| Elapsed | 112m, of which 155m inside agents (concurrency 2) |
+| Gate pass rate | 58% (7 of 12) |
+| Spent without a merge | $22.68 — 68% of everything spent so far |
+| Cut off at a limit | 5 runs |
+
+The 36 failures from the evening were revived before the watch began (the operator pressed
+"Retry 36 failed"), which is why the failed count reads 0. The revive granted each task a
+fresh allowance on top of its tier cap.
+
+## Prediction on the record, made at the start
+
+The root cause of the evening cascade — **"apps/api: Fastify scaffold, typed config, TypeORM
+datasource"** — is back in the queue at tier **T3** with a **$4 boost**, and it has already
+spent **$8.06** against a tier cap of $8. Its effective headroom is therefore about **$3.94**,
+against work that has twice failed to fit in $8 (once cut off at `max_turns`, once exhausted
+on money).
+
+**I expect it to fail again on the money cap, and to re-cascade the same ~35 tasks.** It was
+left alone deliberately: the instruction was to observe, not to fix. The fix, when the
+decision is taken, is to raise its tier (T5 = $32 / 200 turns) rather than to grant it
+another few dollars at T3 — this task carries config, TypeORM, Redis/BullMQ and tests at
+once, and the evidence is that it does not fit in a T3 budget.
+
+Note it is also the task whose earlier work was destroyed by the worktree incident
+(backlog #16), so it has been writing the same code from scratch three times.
+
+## Timeline
+
+(appended as events arrive)
+
+- **03:0x** — watch armed. Resumed the project; 2 running, 10 queued.
