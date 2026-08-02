@@ -482,3 +482,48 @@ describe("transcript entries", () => {
     expect(((entry.calls as Array<{ detail: string }>)[0].detail).length).toBeLessThanOrEqual(301);
   });
 });
+
+/**
+ * One real failure can black out most of a plan. Thirty-five cards all reading "a
+ * prerequisite task failed" tell an operator nothing about which one to fix, so the
+ * blocked task names the prerequisite that took it down.
+ */
+describe("a cascade says what caused it", () => {
+  it("names the failed prerequisite in each blocked task", async () => {
+    const store = new StoreService();
+    const project = await store.createProject("cascade", "spec", 25_000_000);
+    await store.patchProject(project.id, { status: ProjectStatus.Running });
+    // "Security review" is the scripted hard-fail in the sim runner.
+    const root = await store.createTask(
+      store.emptyTask(project.id, { title: "Security review", status: TaskStatus.Planned }),
+    );
+    const near = await store.createTask(
+      store.emptyTask(project.id, { title: "release", status: TaskStatus.Planned, deps: [root.id] }),
+    );
+    const far = await store.createTask(
+      store.emptyTask(project.id, { title: "announce", status: TaskStatus.Planned, deps: [near.id] }),
+    );
+
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory(), new CredentialsService(null));
+    await svc.onModuleInit();
+    await settled(store, project.id);
+    await svc.onModuleDestroy();
+
+    const cause = await store.getTask(root.id);
+    const direct = await store.getTask(near.id);
+    const downstream = await store.getTask(far.id);
+
+    // The cause carries a real reason, and does NOT read as blocked.
+    expect(cause?.status).toBe(TaskStatus.Failed);
+    expect(cause?.feedback ?? "").not.toMatch(/^Blocked:/);
+
+    // Its dependent names it, so the board can point at it and link to it.
+    expect(direct?.feedback).toMatch(/^Blocked:/);
+    expect(direct?.feedback).toContain('"Security review"');
+
+    // And the next layer names the one it actually waited on — not the original cause,
+    // which it never depended on directly.
+    expect(downstream?.feedback).toMatch(/^Blocked:/);
+    expect(downstream?.feedback).toContain('"release"');
+  });
+});

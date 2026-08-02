@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api";
 import { TIERS, worstCaseUsd } from "../complexity";
 import { tokens, usd } from "../format";
@@ -9,6 +9,19 @@ import SkillPicker from "../SkillPicker";
 import { ModelRouting, ProjectSkill, ProjectSkillInput, Task, TaskStatus } from "../types";
 import { ModelBadge, ProgressBar, RoleBadge, Stat, StatusBadge } from "../ui";
 import StatsPanel from "./StatsPanel";
+
+/**
+ * A failed task is one of two very different things, and the board used to paint them the
+ * same red: the task that actually broke, or a casualty of one. One real failure can black
+ * out most of a plan, so telling them apart is the difference between "fix this one" and
+ * "thirty-six things are wrong".
+ */
+export const isBlocked = (t: Task): boolean =>
+  t.status === "failed" && /^Blocked:/.test(t.feedback ?? "");
+
+/** The failed prerequisites that took this task down with them. */
+const blockersOf = (t: Task, byId: Record<string, Task>): Task[] =>
+  t.deps.map((d) => byId[d]).filter((d): d is Task => Boolean(d) && d.status === "failed");
 
 const COLUMNS: { key: string; title: string; match: (s: TaskStatus) => boolean }[] = [
   { key: "planned", title: "Planned", match: (s) => s === "planned" },
@@ -241,6 +254,10 @@ export default function TasksPage() {
   const project = live.projects[id];
   const tasks = Object.values(live.tasks).filter((t) => t.projectId === id);
   const waitingOnYou = tasks.filter((t) => t.status === "needs_human").length;
+  const byId = Object.fromEntries(tasks.map((t) => [t.id, t]));
+  const failures = tasks.filter((t) => t.status === "failed");
+  const blockedFailures = failures.filter(isBlocked);
+  const rootFailures = failures.filter((t) => !isBlocked(t));
   // Metrics are aggregates, so they are refetched whenever the board moves.
   const statsVersion =
     tasks.reduce((n, t) => n + t.attempts + (t.status === "done" ? 1 : 0), 0) + (project?.doneCount ?? 0);
@@ -316,6 +333,29 @@ export default function TasksPage() {
         )}
       </div>
 
+      {/* When one failure has cascaded, say so at the top: the operator's next action is
+          about the root cause, not about the thirty-five cards it knocked over. */}
+      {rootFailures.length > 0 && blockedFailures.length > 0 && (
+        <div className="mb-4 rounded-xl border border-rose-500/40 bg-rose-500/5 p-3 text-sm">
+          <p className="text-rose-200">
+            {rootFailures.length === 1 ? "1 task failed" : `${rootFailures.length} tasks failed`} and
+            blocked {blockedFailures.length} more. Fix the cause and retry it — everything it was
+            blocking comes back with it.
+          </p>
+          <div className="mt-2 flex flex-wrap gap-2">
+            {rootFailures.map((t) => (
+              <Link
+                key={t.id}
+                to={`/projects/${id}/tasks/${t.id}`}
+                className="rounded border border-rose-500/50 px-2 py-1 text-xs text-rose-200 hover:bg-rose-500/10"
+              >
+                ⚠ {t.title}
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
+
       {id && <StatsPanel projectId={id} version={statsVersion} />}
 
       {/* Columns share the width when there is enough of it and stop shrinking at a
@@ -329,13 +369,30 @@ export default function TasksPage() {
             return (
               <div key={col.key} className="min-w-[300px] flex-1 rounded-xl bg-slate-900/40 p-3">
                 <div className="mb-3 flex items-center justify-between px-1">
-                  <h3 className="text-sm font-medium text-slate-300">{col.title}</h3>
+                  <h3 className="text-sm font-medium text-slate-300">
+                    {col.title}
+                    {col.key === "failed" && rootFailures.length > 0 && blockedFailures.length > 0 && (
+                      <span className="ml-1.5 text-[11px] font-normal text-rose-300">
+                        {rootFailures.length} to fix
+                      </span>
+                    )}
+                  </h3>
                   <span className="rounded-full bg-slate-800 px-2 text-xs text-slate-400">{items.length}</span>
                 </div>
                 <div className="flex flex-col gap-2">
                   <AnimatePresence>
-                    {items.map((t) => (
-                      <TaskCard key={t.id} task={t} projectId={id} routing={routing} />
+                    {/* Root causes first: the pile below them is consequence, not work. */}
+                    {(col.key === "failed"
+                      ? [...items].sort((a, b) => Number(isBlocked(a)) - Number(isBlocked(b)))
+                      : items
+                    ).map((t) => (
+                      <TaskCard
+                        key={t.id}
+                        task={t}
+                        projectId={id}
+                        routing={routing}
+                        blockers={blockersOf(t, byId)}
+                      />
                     ))}
                   </AnimatePresence>
                 </div>
@@ -352,13 +409,19 @@ function TaskCard({
   task,
   projectId,
   routing,
+  blockers = [],
 }: {
   task: Task;
   projectId: string;
   routing: ModelRouting | null;
+  /** Failed prerequisites, when this task is a casualty rather than a cause. */
+  blockers?: Task[];
 }) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  const nav = useNavigate();
+  const blocked = isBlocked(task);
+  const rootCause = task.status === "failed" && !blocked;
   // A task that started carries the model that is working on it — a fact. One that has not
   // (or was sent back to the queue) shows the router's intent for its role and tier instead,
   // so changing the tier visibly changes the model the next attempt will use.
@@ -376,8 +439,19 @@ function TaskCard({
     >
       <Link
         to={`/projects/${projectId}/tasks/${task.id}`}
-        className="block rounded-lg border border-slate-800 bg-slate-900 p-3 hover:border-slate-700"
+        className={`block rounded-lg border p-3 ${
+          rootCause
+            ? "border-rose-500/60 bg-rose-500/[0.07] hover:border-rose-400"
+            : blocked
+              ? "border-slate-800/60 bg-slate-900/50 opacity-60 hover:opacity-100"
+              : "border-slate-800 bg-slate-900 hover:border-slate-700"
+        }`}
       >
+        {rootCause && (
+          <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-rose-300">
+            ⚠ this is the one to fix
+          </p>
+        )}
         <div className="mb-2 flex items-start justify-between gap-2">
           <span className="text-sm font-medium leading-tight">{task.title}</span>
           <div className="flex shrink-0 flex-col items-end gap-1">
@@ -466,10 +540,42 @@ function TaskCard({
             <span className="font-mono">{tokens(task.tokensIn + task.tokensOut)} tok</span>
           </div>
         )}
-        {task.feedback && task.status !== "needs_human" && (
-          <p className={`mt-1 line-clamp-3 rounded p-2 text-[11px] ${task.status === "failed" ? "bg-rose-500/10 text-rose-200" : "bg-amber-500/10 text-amber-200"}`}>
-            {task.feedback}
-          </p>
+        {/* A casualty shows what to go and look at, not its own boilerplate feedback. */}
+        {blocked ? (
+          <div className="mt-1 rounded bg-slate-800/60 p-2 text-[11px] text-slate-400">
+            <span className="text-slate-500">blocked by</span>{" "}
+            {blockers.length ? (
+              blockers.map((b, i) => (
+                <span key={b.id}>
+                  {i > 0 && " and "}
+                  <button
+                    onClick={(e) => {
+                      // The card is a link; jumping to the blocker must not follow it.
+                      e.preventDefault();
+                      e.stopPropagation();
+                      nav(`/projects/${projectId}/tasks/${b.id}`);
+                    }}
+                    className="text-rose-300 underline underline-offset-2 hover:text-rose-200"
+                  >
+                    {b.title}
+                  </button>
+                </span>
+              ))
+            ) : (
+              <span>a prerequisite task</span>
+            )}
+          </div>
+        ) : (
+          task.feedback &&
+          task.status !== "needs_human" && (
+            <p
+              className={`mt-1 line-clamp-3 rounded p-2 text-[11px] ${
+                task.status === "failed" ? "bg-rose-500/10 text-rose-200" : "bg-amber-500/10 text-amber-200"
+              }`}
+            >
+              {task.feedback}
+            </p>
+          )
         )}
       </Link>
     </motion.div>

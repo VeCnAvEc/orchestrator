@@ -1122,11 +1122,21 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
         (t) => t.status === TaskStatus.Planned || t.status === TaskStatus.Queued,
       );
       if (!blocked.length) break;
+      const byId = new Map(tasks.map((t) => [t.id, t]));
       for (const b of blocked) {
         this.inflight.delete(b.id);
+        // Name the prerequisite. One real failure can black out most of a plan — 35 cards
+        // reading "a prerequisite task failed" tell an operator nothing about which one to
+        // fix, and the answer is right here.
+        const culprits = b.deps
+          .map((d) => byId.get(d))
+          .filter((d) => d?.status === TaskStatus.Failed)
+          .map((d) => `"${d!.title}"`);
         await this.store.patchTask(b.id, {
           status: TaskStatus.Failed,
-          feedback: "Blocked: a prerequisite task failed.",
+          feedback: culprits.length
+            ? `Blocked: waiting on ${culprits.join(" and ")}, which failed. Fix that task and retry it — this one comes back with it.`
+            : "Blocked: a prerequisite task failed.",
         });
       }
       tasks = await this.store.listTasks(projectId);
