@@ -87,3 +87,37 @@ gate plus a much denser spec buys.
 The decision in the morning is therefore not "why did it stop" but **which of the three**:
 raise the budget to ~$300 and let it run; cut the plan (§12 admin panel is the obvious
 candidate, it is worth ~10 tasks); or accept a partial build and stop at the API + engine.
+
+## 00:17 — first root failure of the night, and it is the orchestrator's fault
+
+**"EVM chain adapter (viem) for Sepolia + BSC Testnet"** (T3, cap $8) failed with
+`task budget exhausted ($13.1457 ≥ $8)`.
+
+| attempt | outcome | turns | cost | gate |
+|---|---|---|---|---|
+| 1 | ok | 88 | $5.77 | red at npm `lint` — a legitimate retry |
+| 2 | ok | 112 | $7.38 | **passed — all 10 stages green** |
+
+Attempt 2 finished its work and passed the whole gate: `committed`, all five cargo stages,
+and all four npm stages. It was failed anyway and its branch was never merged, because
+`decide()` checks the money caps *above* the gate verdict. **$13.15 bought a complete,
+verified implementation and the orchestrator threw it away.**
+
+Written up as backlog **#17**, with the fix (move the cap checks below the
+"gate passed ⇒ merge" branch — the money is already spent by then, so refusing to merge
+saves nothing and guarantees paying for the same work twice).
+
+Not fixed tonight, per instruction.
+
+### What is different about the other budget stop
+
+Task `7b275680` ("apps/api scaffold") also stopped on money, but its gate never passed —
+red on attempt 1, cut off at `max_turns` on attempt 2. **That one is the cap working
+correctly.** The two cases look identical on the board and are not the same thing.
+
+### A prediction about the revive
+
+The EVM task was revived from the board with the standard +$4 grant. The cap becomes
+`tier + boost` = $12, and the task has already spent $13.15 — so its next attempt is
+**certain** to run, spend more, and fail on the same check. Expect roughly another $5–7
+gone for nothing unless its tier is raised instead. Also recorded under #17.

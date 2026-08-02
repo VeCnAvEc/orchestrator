@@ -5,12 +5,15 @@
 
 ## STATUS (updated 2026-08-03)
 
-**Bugs 0a, 0b and items #1–#14 are shipped. #15 and #16 are OPEN.**
+**Bugs 0a, 0b and items #1–#14 are shipped. #15, #16 and #17 are OPEN.**
 - **#15** — `writeScope` is declared in the manifest and enforced nowhere; read it before
   trusting role boundaries.
 - **#16** — a hard-killed daemon leaves live agents whose worktree the next attempt deletes.
   It cost a finished task's work on the arbitrage run. **Until it is fixed: press Stop on the
   board before restarting the API during a real run.**
+- **#17** — the money cap is checked above the gate verdict, so an attempt that finished and
+  passed every stage is failed and never merged. $13.15 of green, verified work discarded in
+  one go on the arbitrage run. The cheapest real bug on this list to fix.
 
 Shipped after #14, on the same branch (`feat/backlog-12-13-14`):
 - **The model on every task card** — `task.model` is stamped when an attempt starts and
@@ -315,6 +318,50 @@ indistinguishable from the filesystem**. Options:
 **Until then, the procedure is:** do not hard-kill the API while a real run is in flight.
 Press **Stop** on the board first (it aborts the agents through their AbortSignal), then
 restart, then **Resume**. A restart between runs is fine.
+
+## 17. The money cap discards work the gate already passed
+Found 2026-08-03 on the arbitrage run. Cost $13.15 of finished, verified work in one go.
+
+`decide()` (backend/src/engine/policy.ts) checks the caps **first**, above everything:
+
+```
+// 1. Hard budget stops — these override everything (cost is non-negotiable).
+if (taskSpentUsd >= budgets.maxUsdPerTask) return { action: "fail", … }
+…
+// 3. Clean success → the gate is the arbiter.
+if (outcome === "ok") { if (gatePassed === true) return { action: "merge", … } }
+```
+
+So an attempt that **ran to completion and passed every gate stage** is failed anyway if
+the spend is over the cap, and its branch is never merged.
+
+**The reasoning in that comment is wrong for this case.** The money is already spent by the
+time `decide()` runs. Refusing to merge does not save a cent — it throws away what was paid
+for and guarantees the work will be paid for again. A cap should stop work from *starting or
+continuing*; it should not veto banking a result that is finished and green.
+
+Evidence, task `db37edc1` "EVM chain adapter (viem) for Sepolia + BSC Testnet", T3 (cap $8):
+
+| attempt | outcome | turns | cost | gate |
+|---|---|---|---|---|
+| 1 | ok | 88 | $5.77 | red at npm `lint` — a legitimate retry |
+| 2 | ok | 112 | $7.38 | **passed — all 10 stages green** |
+
+Total $13.15 ≥ $8 → `fail`, nothing merged. Compare task `7b275680`, which also stopped on
+money but whose gate never passed (red, then cut off at `max_turns`) — that one is the cap
+working as intended. The two cases must be told apart.
+
+**Fix:** move the budget stops below the `outcome === "ok" && gatePassed === true` branch,
+so a green attempt always merges and the cap applies to the *next* dispatch. The pre-dispatch
+check (`orchestrator.service.ts`, `addSpend(project.id, 0)` before the run) and the
+`retry && !spend.exhausted` guard already stop future spending correctly — this is only about
+the merge case. A test should pin it: gate green + over cap ⇒ `merge`, not `fail`.
+
+**Related, same night:** reviving a task that is already over its cap is a guaranteed waste.
+The revive grants `+$4` on top of the tier cap (`tierBudgets`: `maxUsdPerTask = tier + boost`),
+so the EVM task came back with a $12 cap against $13.15 already spent — its next attempt is
+certain to run, spend, and then fail on the same check. A revive should raise the cap to at
+least *above what the task has already spent*, or say plainly that it cannot help.
 
 ---
 ### Notes for when we start
