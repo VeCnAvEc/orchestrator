@@ -345,11 +345,19 @@ function Line({ tone, label, children }: { tone: keyof typeof TONES; label: stri
  * The value goes straight into the sealed credential store; it is never echoed back.
  */
 function NeedsYouPanel({ taskId, request }: { taskId: string; request: HumanRequest }) {
-  const [value, setValue] = useState("");
+  // One external step can produce several secrets — an exchange key pair is two values,
+  // one with a passphrase is three — and the planner writes them as one comma-separated
+  // list. Each gets its own box: pasting five values into one field would store a single
+  // credential whose NAME is five words, which is useless as an environment variable.
+  const wanted = (request.credentialName ?? "")
+    .split(",")
+    .map((n) => n.trim())
+    .filter(Boolean);
+  const [values, setValues] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const wants = request.credentialName;
+  const filled = wanted.filter((n) => values[n]?.trim());
 
   async function resolve() {
     if (busy) return;
@@ -358,9 +366,9 @@ function NeedsYouPanel({ taskId, request }: { taskId: string; request: HumanRequ
     try {
       await api.resolveTask(taskId, {
         note: note.trim() || undefined,
-        credential: wants && value.trim() ? { name: wants, value: value.trim() } : undefined,
+        credentials: filled.map((name) => ({ name, value: values[name].trim() })),
       });
-      setValue("");
+      setValues({});
       setNote("");
     } catch (e) {
       setError((e as Error).message);
@@ -391,23 +399,41 @@ function NeedsYouPanel({ taskId, request }: { taskId: string; request: HumanRequ
         </pre>
       )}
 
-      <div className="mt-4 flex flex-col gap-2">
-        {wants && (
-          <label className="text-xs text-slate-400">
-            Paste <span className="font-mono text-violet-300">{wants}</span>
-            <input
-              type="password"
-              value={value}
-              onChange={(e) => setValue(e.target.value)}
-              placeholder="the token / key you just obtained"
-              disabled={busy}
-              className="mt-1 w-full rounded border border-slate-700 bg-slate-800 px-3 py-1.5 font-mono text-sm"
-            />
-            <span className="mt-1 block text-[11px] text-slate-500">
-              Stored sealed as a project credential, granted only to the agents that need it, and
-              scrubbed from transcripts.
-            </span>
-          </label>
+      <div className="mt-4 flex flex-col gap-3">
+        {wanted.length > 0 && (
+          <div className="flex flex-col gap-2">
+            <p className="text-xs text-slate-400">
+              {wanted.length === 1 ? "Paste the value" : `Paste all ${wanted.length} values`} — each is
+              stored as its own credential.
+            </p>
+            {wanted.map((name) => (
+              <label key={name} className="flex flex-col gap-1">
+                <span className="flex items-center gap-2 font-mono text-[11px] text-violet-300">
+                  {name}
+                  {values[name]?.trim() && <span className="text-emerald-400">✓</span>}
+                </span>
+                <input
+                  type="password"
+                  autoComplete="off"
+                  value={values[name] ?? ""}
+                  onChange={(e) => setValues((v) => ({ ...v, [name]: e.target.value }))}
+                  placeholder={`value for ${name}`}
+                  disabled={busy}
+                  className="w-full rounded border border-slate-700 bg-slate-800 px-3 py-1.5 font-mono text-sm"
+                />
+              </label>
+            ))}
+            <p className="text-[11px] text-slate-500">
+              Each is sealed as a project credential, delivered to the agents that need it as an
+              environment variable of that exact name, and scrubbed from transcripts. Nothing is ever
+              read back — only a mask.
+              {filled.length > 0 && filled.length < wanted.length && (
+                <span className="ml-1 text-amber-400">
+                  {wanted.length - filled.length} still empty — those will not be stored.
+                </span>
+              )}
+            </p>
+          </div>
         )}
         <input
           value={note}
@@ -420,10 +446,14 @@ function NeedsYouPanel({ taskId, request }: { taskId: string; request: HumanRequ
         <div className="flex items-center gap-3">
           <button
             onClick={() => void resolve()}
-            disabled={busy || (Boolean(wants) && !value.trim())}
+            disabled={busy || (wanted.length > 0 && filled.length === 0)}
             className="rounded bg-violet-500 px-3 py-1.5 text-sm font-medium text-slate-950 hover:bg-violet-400 disabled:opacity-50"
           >
-            {busy ? "…" : "Done — unblock this task"}
+            {busy
+              ? "…"
+              : filled.length > 0
+                ? `Done — store ${filled.length} and unblock`
+                : "Done — unblock this task"}
           </button>
           <span className="text-[11px] text-slate-500">
             The task resumes from the branch its last attempt left, and whatever it was blocking

@@ -96,8 +96,13 @@ export const api = {
    */
   async resolveTask(
     taskId: string,
-    input: { note?: string; credential?: { name: string; value: string; kind?: "env" | "ssh" } },
-  ): Promise<{ task: Task; storedCredential: string | null }> {
+    input: {
+      note?: string;
+      credential?: { name: string; value: string; kind?: "env" | "ssh" };
+      /** Several at once — one external step often yields a key, a secret and a passphrase. */
+      credentials?: { name: string; value: string; kind?: "env" | "ssh" }[];
+    },
+  ): Promise<{ task: Task; storedCredential: string | null; storedCredentials: string[] }> {
     return send(`/api/tasks/${taskId}/resolve`, "POST", input);
   },
 

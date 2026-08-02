@@ -59,6 +59,14 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const SIM_MAX_ATTEMPTS = 3;
 const SIM_RETRY_CAP_MS = 1200;
 
+/** A secret an operator obtained by hand and handed back through the "needs you" lane. */
+export interface OperatorCredential {
+  name: string;
+  value: string;
+  kind?: "env" | "ssh";
+  roles?: string[];
+}
+
 @Injectable()
 export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
   private readonly log = new Logger(OrchestratorService.name);
@@ -963,39 +971,60 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
    */
   async resolveHuman(
     taskId: string,
-    input: { note?: string; credential?: { name: string; value: string; kind?: "env" | "ssh"; roles?: string[] } } = {},
-  ): Promise<{ task: TaskView; storedCredential: string | null }> {
+    input: {
+      note?: string;
+      /** One credential — kept for callers that only ever hand back a single value. */
+      credential?: OperatorCredential;
+      /**
+       * Several at once. A real external step rarely produces exactly one secret: an
+       * exchange key pair is two values, and one with a passphrase is three. Storing them
+       * one at a time would leave the task half-unblocked between calls.
+       */
+      credentials?: OperatorCredential[];
+    } = {},
+  ): Promise<{ task: TaskView; storedCredential: string | null; storedCredentials: string[] }> {
     const task = await this.store.getTask(taskId);
     if (!task) throw new Error(`task ${taskId} not found`);
     if (task.status !== TaskStatus.NeedsHuman) {
       throw new Error(`task ${taskId} is not waiting on a human (status ${task.status})`);
     }
 
-    let storedCredential: string | null = null;
-    let credentialError: string | null = null;
-    if (input.credential?.name && input.credential.value) {
+    const submitted = [...(input.credentials ?? []), ...(input.credential ? [input.credential] : [])].filter(
+      (c) => c.name?.trim() && c.value?.trim(),
+    );
+    const storedCredentials: string[] = [];
+    const credentialErrors: string[] = [];
+    for (const c of submitted) {
+      const name = c.name.trim();
       try {
         await this.credentials.put({
           projectId: task.projectId,
-          name: input.credential.name,
-          value: input.credential.value,
-          kind: input.credential.kind ?? "env",
-          roles: input.credential.roles ?? [],
+          name,
+          value: c.value.trim(),
+          kind: c.kind ?? "env",
+          roles: c.roles ?? [],
           description: `provided by the operator for task "${task.title}"`,
         });
-        storedCredential = input.credential.name;
+        storedCredentials.push(name);
       } catch (e) {
         // The credential store needs Postgres + a master key. Not having it must not
         // trap the task in the lane — the human is told, and can set the value another way.
-        credentialError = (e as Error).message;
-        this.log.warn(`could not store the operator's credential for ${taskId}: ${credentialError}`);
+        // One value failing must not discard the others, so this does not throw.
+        const message = (e as Error).message;
+        credentialErrors.push(`${name}: ${message}`);
+        this.log.warn(`could not store the operator's credential ${name} for ${taskId}: ${message}`);
       }
     }
+    const storedCredential = storedCredentials[0] ?? null;
 
     const parts = [
       `[unblocked by the operator] ${task.humanRequest?.what ?? "human step completed"}`,
-      storedCredential ? `Credential \`${storedCredential}\` is now available to this project's agents.` : "",
-      credentialError ? `NOTE: the value you pasted was NOT stored — ${credentialError}` : "",
+      storedCredentials.length
+        ? `Credential${storedCredentials.length > 1 ? "s" : ""} ${storedCredentials
+            .map((n) => `\`${n}\``)
+            .join(", ")} ${storedCredentials.length > 1 ? "are" : "is"} now available to this project's agents.`
+        : "",
+      credentialErrors.length ? `NOTE: these values were NOT stored — ${credentialErrors.join("; ")}` : "",
       input.note ?? "",
     ].filter(Boolean);
 
@@ -1011,8 +1040,10 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       await this.store.patchProject(task.projectId, { status: ProjectStatus.Running });
     }
     await this.dispatchReady(task.projectId);
-    this.log.log(`task ${taskId} unblocked by a human${storedCredential ? ` (+${storedCredential})` : ""}`);
-    return { task: updated, storedCredential };
+    this.log.log(
+      `task ${taskId} unblocked by a human${storedCredentials.length ? ` (+${storedCredentials.join(", ")})` : ""}`,
+    );
+    return { task: updated, storedCredential, storedCredentials };
   }
 
   /**

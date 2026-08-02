@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { EMPTY_USAGE, Outcome, RunResult, RunTelemetry } from "../src/driver/types";
 import { Worktree } from "../src/driver/worktree";
 import { GateResult } from "../src/engine/gate";
@@ -337,5 +337,102 @@ describe("what the operator reads", () => {
     expect(text).toContain("https://developers.facebook.com");
     expect(text).toContain("FACEBOOK_APP_TOKEN");
     expect(text).toContain("Where the agent stopped");
+  });
+});
+
+/**
+ * One external step rarely yields exactly one secret. An exchange key pair is two values;
+ * one with a passphrase is three. The planner writes them as a comma-separated list in
+ * `credentialName`, and every one of them has to reach the store — a lane that takes one
+ * at a time would leave the task half-unblocked between calls, and a single field would
+ * store one credential whose NAME is five words, which is useless as an env var.
+ */
+describe("a human step that produces several credentials", () => {
+  it("stores every value handed back, and names them all in the feedback", async () => {
+    const store = new StoreService();
+    const creds = new CredentialsService(null);
+    // Pretend the store works, so the test is about the lane rather than about Postgres.
+    const put = vi.spyOn(creds, "put").mockResolvedValue(undefined as never);
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory(), creds);
+    await svc.onModuleInit();
+    const { parked } = await parkedProject(store);
+
+    const resolved = await svc.resolveHuman(parked.id, {
+      credentials: [
+        { name: "BINANCE_TESTNET_API_KEY", value: "bk" },
+        { name: "BINANCE_TESTNET_API_SECRET", value: "bs" },
+        { name: "OKX_DEMO_API_KEY", value: "ok" },
+        { name: "OKX_DEMO_API_SECRET", value: "os" },
+        { name: "OKX_DEMO_PASSPHRASE", value: "pp" },
+      ],
+    });
+
+    expect(resolved.storedCredentials).toEqual([
+      "BINANCE_TESTNET_API_KEY",
+      "BINANCE_TESTNET_API_SECRET",
+      "OKX_DEMO_API_KEY",
+      "OKX_DEMO_API_SECRET",
+      "OKX_DEMO_PASSPHRASE",
+    ]);
+    expect(put).toHaveBeenCalledTimes(5);
+    // Each is its own credential, under its own name — not one blob.
+    expect(put.mock.calls.map((c) => (c[0] as { name: string }).name)).toContain("OKX_DEMO_PASSPHRASE");
+    expect(resolved.task.feedback).toContain("OKX_DEMO_PASSPHRASE");
+    expect(resolved.task.humanRequest).toBeNull();
+
+    await svc.onModuleDestroy();
+  });
+
+  it("keeps the values that worked when one of them cannot be stored", async () => {
+    const store = new StoreService();
+    const creds = new CredentialsService(null);
+    const put = vi
+      .spyOn(creds, "put")
+      .mockImplementation(async (input: { name: string }) => {
+        if (input.name === "SECOND") throw new Error("sealed store unavailable");
+        return undefined as never;
+      });
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory(), creds);
+    await svc.onModuleInit();
+    const { parked } = await parkedProject(store);
+
+    const resolved = await svc.resolveHuman(parked.id, {
+      credentials: [
+        { name: "FIRST", value: "a" },
+        { name: "SECOND", value: "b" },
+        { name: "THIRD", value: "c" },
+      ],
+    });
+
+    // One failure must not discard the other two, and it must be said out loud.
+    expect(resolved.storedCredentials).toEqual(["FIRST", "THIRD"]);
+    expect(put).toHaveBeenCalledTimes(3);
+    expect(resolved.task.feedback).toContain("NOT stored");
+    expect(resolved.task.feedback).toContain("SECOND");
+    // The task still leaves the lane — the operator did their part.
+    expect(resolved.task.status).not.toBe(TaskStatus.NeedsHuman);
+
+    await svc.onModuleDestroy();
+  });
+
+  it("ignores blank boxes rather than storing empty credentials", async () => {
+    const store = new StoreService();
+    const creds = new CredentialsService(null);
+    const put = vi.spyOn(creds, "put").mockResolvedValue(undefined as never);
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory(), creds);
+    await svc.onModuleInit();
+    const { parked } = await parkedProject(store);
+
+    const resolved = await svc.resolveHuman(parked.id, {
+      credentials: [
+        { name: "FILLED", value: "v" },
+        { name: "EMPTY", value: "   " },
+      ],
+    });
+
+    expect(resolved.storedCredentials).toEqual(["FILLED"]);
+    expect(put).toHaveBeenCalledTimes(1);
+
+    await svc.onModuleDestroy();
   });
 });

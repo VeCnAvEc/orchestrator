@@ -11,6 +11,7 @@ import {
 } from "@nestjs/common";
 import { Type } from "class-transformer";
 import {
+  ArrayMaxSize,
   IsArray,
   IsIn,
   IsInt,
@@ -80,6 +81,18 @@ export class ResolveTaskDto {
   @ValidateNested()
   @Type(() => ResolveCredentialDto)
   credential?: ResolveCredentialDto;
+
+  /**
+   * Several credentials from one step. An exchange key pair is two values and one with a
+   * passphrase is three — a lane that takes them one at a time would leave the task
+   * half-unblocked in between.
+   */
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @ValidateNested({ each: true })
+  @Type(() => ResolveCredentialDto)
+  credentials?: ResolveCredentialDto[];
 }
 
 @Controller("api")
@@ -121,7 +134,11 @@ export class TasksController {
   async resolve(@Param("id") id: string, @Body() dto: ResolveTaskDto) {
     if (!(await this.store.getTask(id))) throw new NotFoundException(`task ${id} not found`);
     try {
-      return await this.orchestrator.resolveHuman(id, { note: dto.note, credential: dto.credential });
+      return await this.orchestrator.resolveHuman(id, {
+        note: dto.note,
+        credential: dto.credential,
+        credentials: dto.credentials,
+      });
     } catch (e) {
       // "not waiting on a human" is the caller's mistake, not a server fault.
       throw new BadRequestException((e as Error).message);
