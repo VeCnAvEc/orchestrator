@@ -168,3 +168,30 @@ are all salvage.
 
 `git tag -l "rescue/*"` in `workspace/e2feb1ac-…` lists them; `git diff main...<tag>` shows
 what each holds.
+
+## 00:56 — the bottleneck is not the money, it is one task
+
+12/62 done, $71.67. The `apps/api` failure re-blocked the plan: **36 failed, of which
+exactly 1 is a cause** and 35 are casualties. Runnable right now: **5**.
+
+This overturns the conclusion written at 00:05. The run will **not** stop at the $140
+threshold — it will run out of *reachable* work long before that, because more than half the
+plan sits behind a single task that the orchestrator keeps killing after it succeeds.
+
+The dependency shape is the reason: `apps/api` is the root of auth, migrations, billing,
+entitlements, ledger, bots, journal, websockets, metrics, workers, the admin panel and both
+test suites. Everything still moving is the part that does not need it — the Rust engine
+crates, the chain/venue adapters, and the design work.
+
+**So the morning decision is no longer "raise the budget or cut the plan".** It is:
+
+1. **Fix #17** (move the cap checks below the gate-passed branch). One task, small, and it is
+   what is actually blocking the run.
+2. **Recover `rescue/a71f49ca`** — the NestJS scaffold that already passed the gate, 27 files
+   and 7 646 insertions. Merging it by hand unblocks those 35 tasks without re-buying the
+   work for a fourth time.
+3. Only then does the budget question matter.
+
+Estimated waste attributable to #17 on this run so far: **$27.53 discarded directly**, plus
+whatever the next attempt of `apps/api` costs, plus the three earlier rebuilds of the same
+task (worktree incident #16 destroyed the first, a red gate the second).
