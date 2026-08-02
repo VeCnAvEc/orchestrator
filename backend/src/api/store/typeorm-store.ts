@@ -3,6 +3,7 @@ import { DataSource, In, Repository } from "typeorm";
 import { QueryDeepPartialEntity } from "typeorm/query-builder/QueryPartialEntity";
 import { Event } from "../../entities/event.entity";
 import { Project } from "../../entities/project.entity";
+import { ProjectSkill } from "../../entities/project-skill.entity";
 import { Run } from "../../entities/run.entity";
 import { Task } from "../../entities/task.entity";
 import {
@@ -11,8 +12,8 @@ import {
   RunStatus,
   TaskStatus,
 } from "../../entities/enums";
-import { EventView, ProjectView, RunView, StoreEvent, TaskView } from "./types";
-import { IStore, NewTask, SpendState } from "./store.interface";
+import { EventView, ProjectSkillView, ProjectView, RunView, StoreEvent, TaskView } from "./types";
+import { IStore, NewProjectSkill, NewTask, SpendState } from "./store.interface";
 
 /**
  * Postgres-backed store (TypeORM) — the production persistence behind the same event
@@ -35,9 +36,11 @@ export class TypeOrmStore implements IStore {
   private readonly tasks: Repository<Task>;
   private readonly runs: Repository<Run>;
   private readonly events: Repository<Event>;
+  private readonly skills: Repository<ProjectSkill>;
 
   constructor(private readonly ds: DataSource) {
     this.bus.setMaxListeners(1000);
+    this.skills = ds.getRepository(ProjectSkill);
     this.projects = ds.getRepository(Project);
     this.tasks = ds.getRepository(Task);
     this.runs = ds.getRepository(Run);
@@ -68,6 +71,7 @@ export class TypeOrmStore implements IStore {
       humanRequest: t.humanRequest ?? null,
       complexity: t.complexity,
       priority: t.priority,
+      model: t.model ?? null,
       progressCommits: t.progressCommits,
       tokensIn: n(t.tokensIn),
       tokensOut: n(t.tokensOut),
@@ -179,8 +183,52 @@ export class TypeOrmStore implements IStore {
         await m.getRepository(Run).delete({ taskId: In(taskIds) });
         await m.getRepository(Task).delete({ projectId: id });
       }
+      await m.getRepository(ProjectSkill).delete({ projectId: id });
       await m.getRepository(Project).delete({ id });
     });
+  }
+
+  // ── project skills ────────────────────────────────────────
+  private skillView(s: ProjectSkill): ProjectSkillView {
+    return {
+      id: s.id,
+      projectId: s.projectId,
+      name: s.name,
+      source: s.source === "custom" ? "custom" : "library",
+      content: s.content ?? null,
+      roles: (s.roles ?? []) as AgentRole[],
+      createdAt: iso(s.createdAt),
+    };
+  }
+
+  async listProjectSkills(projectId: string): Promise<ProjectSkillView[]> {
+    const rows = await this.skills.find({ where: { projectId }, order: { createdAt: "ASC" } });
+    return rows.map((s) => this.skillView(s));
+  }
+
+  /** Replace the set in one transaction, so a failed write cannot leave it half-applied. */
+  async setProjectSkills(projectId: string, skills: NewProjectSkill[]): Promise<ProjectSkillView[]> {
+    if (!(await this.projects.findOne({ where: { id: projectId }, select: { id: true } }))) {
+      throw new Error(`project ${projectId} not found`);
+    }
+    await this.ds.transaction(async (m) => {
+      const repo = m.getRepository(ProjectSkill);
+      await repo.delete({ projectId });
+      if (skills.length) {
+        await repo.save(
+          skills.map((s) =>
+            repo.create({
+              projectId,
+              name: s.name,
+              source: s.source,
+              content: s.content ?? null,
+              roles: s.roles ?? [],
+            }),
+          ),
+        );
+      }
+    });
+    return this.listProjectSkills(projectId);
   }
 
   /**
@@ -223,6 +271,7 @@ export class TypeOrmStore implements IStore {
         humanRequest: t.humanRequest ?? null,
         complexity: t.complexity ?? 3,
         priority: t.priority ?? 0,
+        model: t.model ?? null,
         progressCommits: t.progressCommits ?? 0,
         tokensIn: big(t.tokensIn ?? 0),
         tokensOut: big(t.tokensOut ?? 0),
@@ -257,6 +306,7 @@ export class TypeOrmStore implements IStore {
       // worked in the in-memory store, which assigns the whole patch).
       ...(patch.complexity !== undefined ? { complexity: patch.complexity } : {}),
       ...(patch.priority !== undefined ? { priority: patch.priority } : {}),
+      ...(patch.model !== undefined ? { model: patch.model } : {}),
       ...(patch.progressCommits !== undefined ? { progressCommits: patch.progressCommits } : {}),
       ...(patch.humanRequest !== undefined ? { humanRequest: patch.humanRequest } : {}),
       ...(patch.tokensIn !== undefined ? { tokensIn: big(patch.tokensIn) } : {}),
@@ -291,6 +341,7 @@ export class TypeOrmStore implements IStore {
       humanRequest: null,
       complexity: 3,
       priority: 0,
+      model: null,
       progressCommits: 0,
       tokensIn: 0,
       tokensOut: 0,

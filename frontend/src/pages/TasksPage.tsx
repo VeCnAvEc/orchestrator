@@ -5,8 +5,9 @@ import { api } from "../api";
 import { TIERS, worstCaseUsd } from "../complexity";
 import { tokens, usd } from "../format";
 import { useLive } from "../live";
-import { Task, TaskStatus } from "../types";
-import { ProgressBar, RoleBadge, Stat, StatusBadge } from "../ui";
+import SkillPicker from "../SkillPicker";
+import { ModelRouting, ProjectSkill, ProjectSkillInput, Task, TaskStatus } from "../types";
+import { ModelBadge, ProgressBar, RoleBadge, Stat, StatusBadge } from "../ui";
 import StatsPanel from "./StatsPanel";
 
 const COLUMNS: { key: string; title: string; match: (s: TaskStatus) => boolean }[] = [
@@ -115,6 +116,13 @@ function RunControl({ projectId, status }: { projectId: string; status: string }
  */
 function ProjectPolicy({ projectId, allowPush }: { projectId: string; allowPush: boolean }) {
   const [busy, setBusy] = useState(false);
+  const [skills, setSkills] = useState<ProjectSkill[] | null>(null);
+  const [editing, setEditing] = useState(false);
+
+  useEffect(() => {
+    api.getProjectSkills(projectId).then(setSkills).catch(() => setSkills([]));
+  }, [projectId]);
+
   return (
     <div className="mt-2 flex items-center gap-3 text-xs">
       <label className="flex items-center gap-1.5 text-slate-400">
@@ -136,6 +144,80 @@ function ProjectPolicy({ projectId, allowPush }: { projectId: string; allowPush:
       <Link to={`/credentials?projectId=${projectId}`} className="text-slate-400 hover:text-slate-200">
         credentials →
       </Link>
+      <button onClick={() => setEditing(true)} className="text-slate-400 hover:text-slate-200">
+        skills{skills ? ` (${skills.length})` : ""} →
+      </button>
+      {editing && skills && (
+        <ProjectSkillsModal
+          projectId={projectId}
+          initial={skills}
+          onClose={() => setEditing(false)}
+          onSaved={(s) => {
+            setSkills(s);
+            setEditing(false);
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/**
+ * Edit a live project's skills. Saved as a set, and it applies to the next agent run —
+ * a task running right now keeps the prompt it started with.
+ */
+function ProjectSkillsModal({
+  projectId,
+  initial,
+  onClose,
+  onSaved,
+}: {
+  projectId: string;
+  initial: ProjectSkill[];
+  onClose: () => void;
+  onSaved: (skills: ProjectSkill[]) => void;
+}) {
+  const [value, setValue] = useState<ProjectSkillInput[]>(
+    initial.map((s) => ({ name: s.name, source: s.source, content: s.content ?? undefined, roles: s.roles })),
+  );
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4" onClick={onClose}>
+      <div
+        className="max-h-[88vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-slate-800 bg-slate-900 p-6"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <h2 className="mb-1 text-lg font-semibold">Project skills</h2>
+        <p className="mb-4 text-xs leading-relaxed text-slate-400">
+          Followed by every agent on this project, on top of what its role already carries. Changes
+          apply to the next agent run.
+        </p>
+        <SkillPicker value={value} onChange={setValue} />
+        {err && <p className="mt-3 text-xs text-rose-400">{err}</p>}
+        <div className="mt-5 flex justify-end gap-2">
+          <button onClick={onClose} className="rounded-lg px-4 py-2 text-sm text-slate-300 hover:bg-slate-800">
+            Cancel
+          </button>
+          <button
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              setErr(null);
+              try {
+                onSaved(await api.setProjectSkills(projectId, value));
+              } catch (e) {
+                setErr((e as Error).message);
+                setBusy(false);
+              }
+            }}
+            className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+          >
+            {busy ? "Saving…" : "Save"}
+          </button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -143,10 +225,17 @@ function ProjectPolicy({ projectId, allowPush }: { projectId: string; allowPush:
 export default function TasksPage() {
   const { id } = useParams<{ id: string }>();
   const live = useLive();
+  // The router as data, so a card that has not run yet can still say which model it will
+  // get. It is manifest config, not live state — one fetch per visit is enough.
+  const [routing, setRouting] = useState<ModelRouting | null>(null);
 
   useEffect(() => {
     if (id) live.ensureTasks(id);
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    api.getModels().then(setRouting).catch(() => setRouting(null));
+  }, []);
 
   if (!id) return null;
   const project = live.projects[id];
@@ -157,7 +246,9 @@ export default function TasksPage() {
     tasks.reduce((n, t) => n + t.attempts + (t.status === "done" ? 1 : 0), 0) + (project?.doneCount ?? 0);
 
   return (
-    <div className="mx-auto max-w-7xl px-6 py-8">
+    // The board is the widest thing in the app: five columns of cards that each carry a
+    // role, a model, a tier and a status. It gets the viewport, not a 1280px column.
+    <div className="mx-auto w-full max-w-[1900px] px-4 py-8">
       <Link to="/" className="text-xs text-slate-400 hover:text-slate-200">
         ← Projects
       </Link>
@@ -227,33 +318,54 @@ export default function TasksPage() {
 
       {id && <StatsPanel projectId={id} version={statsVersion} />}
 
-      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-5">
-        {COLUMNS.map((col) => {
-          const items = tasks.filter((t) => col.match(t.status));
-          return (
-            <div key={col.key} className="rounded-xl bg-slate-900/40 p-3">
-              <div className="mb-3 flex items-center justify-between px-1">
-                <h3 className="text-sm font-medium text-slate-300">{col.title}</h3>
-                <span className="rounded-full bg-slate-800 px-2 text-xs text-slate-400">{items.length}</span>
+      {/* Columns share the width when there is enough of it and stop shrinking at a
+          readable minimum; past that the board scrolls sideways instead of squeezing
+          cards into two-word lines. The negative margin lets the scroll strip bleed to
+          the page edge while its contents stay aligned with the header above. */}
+      <div className="-mx-4 overflow-x-auto px-4 pb-3">
+        <div className="flex items-start gap-4">
+          {COLUMNS.map((col) => {
+            const items = tasks.filter((t) => col.match(t.status));
+            return (
+              <div key={col.key} className="min-w-[300px] flex-1 rounded-xl bg-slate-900/40 p-3">
+                <div className="mb-3 flex items-center justify-between px-1">
+                  <h3 className="text-sm font-medium text-slate-300">{col.title}</h3>
+                  <span className="rounded-full bg-slate-800 px-2 text-xs text-slate-400">{items.length}</span>
+                </div>
+                <div className="flex flex-col gap-2">
+                  <AnimatePresence>
+                    {items.map((t) => (
+                      <TaskCard key={t.id} task={t} projectId={id} routing={routing} />
+                    ))}
+                  </AnimatePresence>
+                </div>
               </div>
-              <div className="flex flex-col gap-2">
-                <AnimatePresence>
-                  {items.map((t) => (
-                    <TaskCard key={t.id} task={t} projectId={id} />
-                  ))}
-                </AnimatePresence>
-              </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
     </div>
   );
 }
 
-function TaskCard({ task, projectId }: { task: Task; projectId: string }) {
+function TaskCard({
+  task,
+  projectId,
+  routing,
+}: {
+  task: Task;
+  projectId: string;
+  routing: ModelRouting | null;
+}) {
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(null);
+  // A task that started carries the model that is working on it — a fact. One that has not
+  // (or was sent back to the queue) shows the router's intent for its role and tier instead,
+  // so changing the tier visibly changes the model the next attempt will use.
+  const settled = task.status === "running" || task.status === "done" || task.status === "failed";
+  const plannedModel = routing?.roles[task.role]?.byTier[String(task.complexity)] ?? null;
+  const model = settled ? (task.model ?? plannedModel) : (plannedModel ?? task.model ?? null);
+  const isPlanned = !settled;
   return (
     <motion.div
       layout
@@ -268,7 +380,12 @@ function TaskCard({ task, projectId }: { task: Task; projectId: string }) {
       >
         <div className="mb-2 flex items-start justify-between gap-2">
           <span className="text-sm font-medium leading-tight">{task.title}</span>
-          <RoleBadge role={task.role} />
+          <div className="flex shrink-0 flex-col items-end gap-1">
+            <RoleBadge role={task.role} />
+            {model && (
+              <ModelBadge model={model} running={task.status === "running"} planned={isPlanned} />
+            )}
+          </div>
         </div>
         <div className="mb-2 flex items-center gap-2 text-[11px]">
           <span

@@ -21,7 +21,8 @@ import { attemptMemory, MemoryPort, renderMemory } from "../../memory";
 import { makeRedactor, redactDeep, Redactor } from "../../common/redact";
 import { CredentialsService } from "../../credentials/credentials.service";
 import { materializeGrants, MaterializedCredentials } from "../../credentials/agent-env";
-import { IStore, STORE } from "../store/store.interface";
+import { projectSkillsFor } from "../skills/project-skills";
+import { IStore, NewProjectSkill, STORE } from "../store/store.interface";
 import { CONFIG, MEMORY } from "../store/store.module";
 import { ProjectView, TaskView } from "../store/types";
 import { AttemptResult, Dispatcher, InlineDispatcher } from "../queue/dispatcher";
@@ -107,10 +108,14 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     name: string,
     spec: string,
     budgetUsd?: number,
-    options: { repoDir?: string } = {},
+    options: { repoDir?: string; skills?: NewProjectSkill[] } = {},
   ): Promise<{ projectId: string }> {
     const budget = budgetUsd ?? this.config.maxUsdPerProject;
     const project = await this.store.createProject(name, spec, toMicroUsd(budget));
+
+    // Skills are stored BEFORE planning starts — the planner is bound by them too, and
+    // planning is kicked off (unawaited) a few lines down.
+    if (options.skills?.length) await this.store.setProjectSkills(project.id, options.skills);
 
     // Brownfield: validate the repo synchronously so a bad path is a 400, not a
     // project that quietly fails to plan.
@@ -202,6 +207,12 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       constitution,
       repoSummary,
       budgets: { maxTurns: taskBudgets.maxTurns, maxUsdPerTask: taskBudgets.maxUsdPerTask },
+      // The planner is bound by the project's skills too: they are what "how we build
+      // things here" means, and it is the planner that decides what the tasks are.
+      projectSkills: projectSkillsFor(
+        await this.store.listProjectSkills(project.id).catch(() => []),
+        AgentRole.Planner,
+      ),
     };
     // Planning happens once per project and everything downstream depends on it, so an
     // experimental planner model (see `fable` in agents/manifest.json) gets exactly one
@@ -574,7 +585,17 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
    * crashing) drops to its fallback for the next attempt instead of burning the task (#13).
    */
   private async profileFor(task: TaskView): Promise<ReturnType<typeof roleProfile>> {
-    const base = { budgets: this.config.budgets, defaultModel: this.config.defaultModel };
+    // The project's own skills ride in the system prompt on top of the role's — resolved
+    // here, per attempt, so an edit to a skill reaches the very next run.
+    const projectSkills = projectSkillsFor(
+      await this.store.listProjectSkills(task.projectId).catch(() => []),
+      task.role,
+    );
+    const base = {
+      budgets: this.config.budgets,
+      defaultModel: this.config.defaultModel,
+      projectSkills,
+    };
     const primary = roleProfile(task.role, { ...base, complexity: task.complexity });
     if (!primary.fallbackModel) return primary;
     const runs = await this.store.listRuns(task.id).catch(() => []);
@@ -630,7 +651,9 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     const budgets: Budgets =
       this.config.runner === "claude" ? tiered : { ...tiered, maxAttempts: SIM_MAX_ATTEMPTS };
 
-    await this.store.patchTask(taskId, { status: TaskStatus.Running });
+    // The router's decision rides on the task itself, so the board can label the card
+    // with the model working on it right now (and, once it ends, the one that ran it).
+    await this.store.patchTask(taskId, { status: TaskStatus.Running, model: profile.model });
     const run = await this.store.startRun({
       taskId,
       attempt,

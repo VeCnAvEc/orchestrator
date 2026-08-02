@@ -1,6 +1,6 @@
 import { Global, Inject, Logger, Module, OnApplicationShutdown } from "@nestjs/common";
 import { DataSource } from "typeorm";
-import { Event, Project, Run, Task } from "../../entities";
+import { Event, Project, ProjectSkill, Run, Task } from "../../entities";
 import { MIGRATIONS } from "../../migrations";
 import { AppConfig, loadConfig } from "../../common/env";
 import { createMemory } from "../../memory";
@@ -30,7 +30,7 @@ export const MEMORY = Symbol("MemoryPort");
         const ds = new DataSource({
           type: "postgres",
           url: config.databaseUrl,
-          entities: [Project, Task, Run, Event],
+          entities: [Project, ProjectSkill, Task, Run, Event],
           migrations: MIGRATIONS,
           migrationsRun: true,
           synchronize: false,

@@ -1,4 +1,15 @@
-import { Credential, CredentialKind, Project, ProjectStats, Run, RunEvent, Task } from "./types";
+import {
+  Credential,
+  CredentialKind,
+  ModelRouting,
+  Project,
+  ProjectSkill,
+  ProjectSkillInput,
+  ProjectStats,
+  Run,
+  RunEvent,
+  Task,
+} from "./types";
 
 /** Typed API client. URLs are relative — Vite proxies /api to the NestJS backend. */
 
@@ -58,6 +69,16 @@ export const api = {
   },
 
   getStats: (projectId: string) => get<ProjectStats>(`/api/projects/${projectId}/stats`),
+
+  /** Model routing per role and complexity tier — what a task will run on. */
+  getModels: () => get<ModelRouting>("/api/models"),
+
+  // ── Project skills (on top of each role's own) ────────────
+  getProjectSkills: (projectId: string) => get<ProjectSkill[]>(`/api/projects/${projectId}/skills`),
+
+  /** Replace the project's skill set; applies to the next agent run. */
+  setProjectSkills: (projectId: string, skills: ProjectSkillInput[]) =>
+    send<ProjectSkill[]>(`/api/projects/${projectId}/skills`, "PUT", { skills }),
 
   /** Bring a failed task back with a fresh allowance; blocked dependents come too. */
   async retryTask(taskId: string, moreUsd?: number): Promise<{ revived: number }> {
@@ -140,6 +161,8 @@ export const api = {
     budgetUsd?: number;
     /** Absolute path of an existing clean git repo → brownfield/delta mode. */
     repoDir?: string;
+    /** Skills this project's agents must follow, picked or written at intake. */
+    skills?: ProjectSkillInput[];
   }): Promise<Project> {
     const res = await fetch("/api/projects", {
       method: "POST",

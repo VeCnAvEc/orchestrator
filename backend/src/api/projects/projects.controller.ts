@@ -10,13 +10,15 @@ import {
   Param,
   Patch,
   Post,
+  Put,
 } from "@nestjs/common";
 import { IsBoolean, IsNumber, IsOptional, Max, Min } from "class-validator";
 import { OrchestratorService } from "../orchestrator/orchestrator.service";
 import { RepoAdoptionError } from "../orchestrator/workspace";
-import { IStore, STORE } from "../store/store.interface";
+import { libraryHas } from "../skills/project-skills";
+import { IStore, NewProjectSkill, STORE } from "../store/store.interface";
 import { ProjectView } from "../store/types";
-import { CreateProjectDto } from "./dto";
+import { CreateProjectDto, ProjectSkillDto, SetProjectSkillsDto } from "./dto";
 import { computeStats } from "./stats";
 
 /** What a human may change about a running project. Today: how far agents may act. */
@@ -49,12 +51,37 @@ export class ProjectsController {
     private readonly orchestrator: OrchestratorService,
   ) {}
 
+  /**
+   * Turn the submitted skills into rows, rejecting what could not be honoured later:
+   * a library skill that is not in the library, a custom one with nothing in it, or the
+   * same name twice. Failing here beats a project whose agents silently miss a skill.
+   */
+  private toSkillRows(dtos: ProjectSkillDto[]): NewProjectSkill[] {
+    const seen = new Set<string>();
+    return dtos.map((s) => {
+      if (seen.has(s.name)) throw new BadRequestException(`skill "${s.name}" is listed twice`);
+      seen.add(s.name);
+      const roles = s.roles ?? [];
+      if (s.source === "library") {
+        if (!libraryHas(s.name)) {
+          throw new BadRequestException(`"${s.name}" is not in the shared skill library`);
+        }
+        return { name: s.name, source: "library" as const, content: null, roles };
+      }
+      const content = (s.content ?? "").trim();
+      if (!content) throw new BadRequestException(`custom skill "${s.name}" has no content`);
+      return { name: s.name, source: "custom" as const, content, roles };
+    });
+  }
+
   /** Intake a spec (text or the contents of an .md file) and start orchestration. */
   @Post()
   async create(@Body() dto: CreateProjectDto) {
+    const skills = this.toSkillRows(dto.skills ?? []);
     try {
       const { projectId } = await this.orchestrator.intake(dto.name, dto.spec, dto.budgetUsd, {
         repoDir: dto.repoDir,
+        skills,
       });
       return await this.store.getProject(projectId);
     } catch (e) {
@@ -146,5 +173,22 @@ export class ProjectsController {
   async tasks(@Param("id") id: string) {
     if (!(await this.store.getProject(id))) throw new NotFoundException(`project ${id} not found`);
     return this.store.listTasks(id);
+  }
+
+  /** The skills this project's agents follow on top of their role's. */
+  @Get(":id/skills")
+  async skills(@Param("id") id: string) {
+    if (!(await this.store.getProject(id))) throw new NotFoundException(`project ${id} not found`);
+    return this.store.listProjectSkills(id);
+  }
+
+  /**
+   * Replace the project's skill set. Takes effect on the next agent run — a task already
+   * running keeps the prompt it started with.
+   */
+  @Put(":id/skills")
+  async setSkills(@Param("id") id: string, @Body() dto: SetProjectSkillsDto) {
+    if (!(await this.store.getProject(id))) throw new NotFoundException(`project ${id} not found`);
+    return this.store.setProjectSkills(id, this.toSkillRows(dto.skills));
   }
 }

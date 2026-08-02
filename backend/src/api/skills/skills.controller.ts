@@ -14,7 +14,7 @@ import { existsSync } from "node:fs";
 import { readdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadManifest } from "../../common/manifest";
-import { repoRoot } from "../../common/env";
+import { SKILLS_DIR } from "./project-skills";
 
 /**
  * Skills CRUD (#4). Skills are the instructional markdown fragments every agent must follow;
@@ -24,7 +24,6 @@ import { repoRoot } from "../../common/env";
  * Security: the name is strictly validated (`[a-z0-9-]`, no separators/dots) so a request can
  * never escape the skills directory, and content is length-bounded.
  */
-const SKILLS_DIR = join(repoRoot, "agents", "skills");
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,60}$/;
 const MAX_SKILL_CHARS = 50_000;
 

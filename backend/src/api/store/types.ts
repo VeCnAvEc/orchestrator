@@ -33,6 +33,24 @@ export interface ProjectView {
   updatedAt: string;
 }
 
+/** Where a project skill's markdown lives: the shared library, or this project alone. */
+export type SkillSource = "library" | "custom";
+
+/**
+ * A skill bound to one project. `library` skills carry only a name and are read fresh
+ * from `agents/skills/<name>.md` on every run; `custom` skills carry their own markdown.
+ * `roles` empty means the skill goes to every role, planner included.
+ */
+export interface ProjectSkillView {
+  id: string;
+  projectId: string;
+  name: string;
+  source: SkillSource;
+  content: string | null;
+  roles: AgentRole[];
+  createdAt: string;
+}
+
 export interface TaskView {
   id: string;
   projectId: string;
@@ -50,6 +68,8 @@ export interface TaskView {
   complexity: number;
   /** Scheduling order within the ready set (lower first). */
   priority: number;
+  /** Model the current (or last) attempt of this task runs on; null until it first runs. */
+  model: string | null;
   /** Commit count on the task branch at the end of the last attempt (progress marker). */
   progressCommits: number;
   tokensIn: number;

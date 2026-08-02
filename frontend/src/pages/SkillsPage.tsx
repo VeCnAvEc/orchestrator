@@ -63,8 +63,11 @@ export default function SkillsPage() {
   return (
     <div className="mx-auto max-w-6xl px-6 py-8">
       <h1 className="mb-1 text-xl font-semibold">Skills</h1>
-      <p className="mb-6 text-sm text-slate-400">
-        Instructional markdown every agent follows. Edits apply to the next agent run.
+      <p className="mb-6 max-w-3xl text-sm leading-relaxed text-slate-400">
+        The shared library. A skill is instructional markdown an agent must follow — wired to
+        roles in <span className="font-mono text-slate-300">agents/manifest.json</span>, and
+        picked per project when a project is created. Projects reference these files rather than
+        copying them, so an edit here reaches every project using the skill on its next agent run.
       </p>
       <div className="grid grid-cols-1 gap-6 md:grid-cols-[280px_1fr]">
         {/* list */}
@@ -83,7 +86,11 @@ export default function SkillsPage() {
                 <span className="font-mono text-sm">{s.name}</span>
                 <span className="text-[11px] text-slate-500">{(s.bytes / 1024).toFixed(1)}kb</span>
               </div>
-              <div className="mt-1 text-[11px] text-slate-500">{s.roles.join(", ") || "unused"}</div>
+              {/* Roles come from the manifest. No role there does not mean unused — a
+                  project can still pick the skill up at intake. */}
+              <div className="mt-1 text-[11px] text-slate-500">
+                {s.roles.join(", ") || "no role in the manifest — projects can still pick it"}
+              </div>
             </button>
           ))}
           <div className="mt-2 flex gap-2">

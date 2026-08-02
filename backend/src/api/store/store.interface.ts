@@ -1,4 +1,7 @@
-import { EventView, ProjectView, RunView, StoreEvent, TaskView } from "./types";
+import { EventView, ProjectSkillView, ProjectView, RunView, StoreEvent, TaskView } from "./types";
+
+/** A project skill as submitted — the store assigns the id and timestamp. */
+export type NewProjectSkill = Omit<ProjectSkillView, "id" | "projectId" | "createdAt">;
 
 /** A task as handed to the store before it has an id/timestamps. */
 export type NewTask = Omit<TaskView, "id" | "createdAt" | "updatedAt">;
@@ -28,6 +31,14 @@ export interface IStore {
   patchProject(id: string, patch: Partial<ProjectView>): Promise<ProjectView>;
   /** Delete a project and all its tasks/runs/events. */
   deleteProject(id: string): Promise<void>;
+
+  /** Skills bound to this project, in insertion order. */
+  listProjectSkills(projectId: string): Promise<ProjectSkillView[]>;
+  /**
+   * Replace a project's whole skill set. Replace rather than merge: the picker edits the
+   * set as one thing, and a partial update would leave a removed skill silently in place.
+   */
+  setProjectSkills(projectId: string, skills: NewProjectSkill[]): Promise<ProjectSkillView[]>;
 
   createTask(t: NewTask): Promise<TaskView>;
   listTasks(projectId: string): Promise<TaskView[]>;

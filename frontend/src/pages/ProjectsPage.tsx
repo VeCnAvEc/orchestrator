@@ -4,6 +4,8 @@ import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { pct, tokens, usd } from "../format";
 import { useLive } from "../live";
+import SkillPicker from "../SkillPicker";
+import { ProjectSkillInput } from "../types";
 import { ProgressBar, Stat, StatusBadge } from "../ui";
 
 const SAMPLE_SPEC = `Build a minimal CRM: contacts and deals.
@@ -114,6 +116,10 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
   const [spec, setSpec] = useState(SAMPLE_SPEC);
   const [budget, setBudget] = useState(25);
   const [repoDir, setRepoDir] = useState("");
+  // Skills are their own step, not an optional field further down the form: what the
+  // agents are bound by is a decision, and a decision you can scroll past is not asked.
+  const [step, setStep] = useState<"spec" | "skills">("spec");
+  const [skills, setSkills] = useState<ProjectSkillInput[]>([]);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -132,6 +138,7 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
         spec,
         budgetUsd: budget,
         ...(repoDir.trim() ? { repoDir: repoDir.trim() } : {}),
+        skills,
       });
       onCreated(p.id);
     } catch (e) {
@@ -145,10 +152,49 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
       <motion.div
         initial={{ opacity: 0, scale: 0.97 }}
         animate={{ opacity: 1, scale: 1 }}
-        className="w-full max-w-lg rounded-xl border border-slate-800 bg-slate-900 p-6"
+        className={`max-h-[88vh] w-full overflow-y-auto rounded-xl border border-slate-800 bg-slate-900 p-6 ${
+          step === "skills" ? "max-w-2xl" : "max-w-lg"
+        }`}
         onClick={(e) => e.stopPropagation()}
       >
-        <h2 className="mb-4 text-lg font-semibold">New project</h2>
+        <div className="mb-4 flex items-baseline justify-between">
+          <h2 className="text-lg font-semibold">New project</h2>
+          <span className="text-[11px] text-slate-500">
+            <span className={step === "spec" ? "text-slate-300" : ""}>1 · spec</span>
+            {" → "}
+            <span className={step === "skills" ? "text-slate-300" : ""}>2 · skills</span>
+          </span>
+        </div>
+        {step === "skills" ? (
+          <>
+            <p className="mb-3 text-xs leading-relaxed text-slate-400">
+              What every agent on this project must follow, on top of what its role already carries.
+              Pick from the shared library, or write/upload skills that belong to this project alone.
+            </p>
+            <SkillPicker value={skills} onChange={setSkills} />
+            {err && <p className="mt-3 text-xs text-rose-400">{err}</p>}
+            <div className="mt-5 flex justify-between gap-2">
+              <button
+                onClick={() => setStep("spec")}
+                className="rounded-lg px-4 py-2 text-sm text-slate-300 hover:bg-slate-800"
+              >
+                ← Back
+              </button>
+              <button
+                onClick={submit}
+                disabled={busy}
+                className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+              >
+                {busy
+                  ? "Starting…"
+                  : skills.length
+                    ? `Start with ${skills.length} skill${skills.length === 1 ? "" : "s"}`
+                    : "Start without project skills"}
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
         <label className="mb-1 block text-xs text-slate-400">Name</label>
         <input
           value={name}
@@ -204,13 +250,15 @@ function NewProjectModal({ onClose, onCreated }: { onClose: () => void; onCreate
             Cancel
           </button>
           <button
-            onClick={submit}
+            onClick={() => setStep("skills")}
             disabled={busy || !name || !spec}
             className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
           >
-            {busy ? "Starting…" : "Start orchestrator"}
+            Next: skills →
           </button>
         </div>
+          </>
+        )}
       </motion.div>
     </div>
   );

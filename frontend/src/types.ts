@@ -106,6 +106,8 @@ export interface Task {
   complexity: number;
   /** Scheduling order within the ready set (lower first). */
   priority: number;
+  /** Model the current (or last) attempt runs on; null until the task first runs. */
+  model?: string | null;
   /** Commit count on the task branch at the last attempt (progress marker). */
   progressCommits?: number;
   tokensIn: number;
@@ -164,6 +166,41 @@ export type StoreEvent =
   | { kind: "task.updated"; task: Task }
   | { kind: "run.updated"; run: Run }
   | { kind: "run.event"; runId: string; event: RunEvent };
+
+/**
+ * The model router as data (GET /api/models): what each role runs on, per complexity
+ * tier. Lets a card say which model it *will* get before it has ever run.
+ */
+export interface ModelRouting {
+  defaultModel: string;
+  roles: Record<string, { model: string; fallbackModel: string | null; byTier: Record<string, string> }>;
+}
+
+/** Where a project skill's markdown lives. */
+export type SkillSource = "library" | "custom";
+
+/**
+ * A skill bound to one project, on top of what its role already carries. `library` skills
+ * point at the shared library (edits there reach every project using them); `custom` ones
+ * carry their own markdown and belong to this project. `roles: []` = every role.
+ */
+export interface ProjectSkill {
+  id: string;
+  projectId: string;
+  name: string;
+  source: SkillSource;
+  content: string | null;
+  roles: AgentRole[];
+  createdAt: string;
+}
+
+/** A skill as submitted (no id yet) — what the picker builds and the API accepts. */
+export interface ProjectSkillInput {
+  name: string;
+  source: SkillSource;
+  content?: string;
+  roles?: AgentRole[];
+}
 
 export type CredentialKind = "env" | "ssh";
 

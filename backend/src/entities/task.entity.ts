@@ -58,6 +58,15 @@ export class Task {
   priority!: number;
 
   /**
+   * Model the current attempt runs on — the router's decision, stamped when the attempt
+   * starts and left in place afterwards (so a finished task still says what ran it). It
+   * duplicates `run.model` on purpose: the board shows it per card, and reading it off
+   * the task avoids fetching every task's runs to render one badge.
+   */
+  @Column({ type: "text", nullable: true })
+  model!: string | null;
+
+  /**
    * Commit count on the task branch at the end of the last attempt. Auto-escalation
    * compares this to the branch now: more commits ⇒ the attempt made real progress
    * (grant more turns/budget), same ⇒ it was looping (don't throw money at it).

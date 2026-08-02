@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { compactEvent, OrchestratorService } from "../src/api/orchestrator/orchestrator.service";
 import { StoreService } from "../src/api/store/store.service";
 import { AppConfig } from "../src/common/env";
-import { ProjectStatus, TaskStatus } from "../src/entities/enums";
+import { AgentRole, ProjectStatus, TaskStatus } from "../src/entities/enums";
 import { NullMemory } from "../src/memory";
 import { CredentialsService } from "../src/credentials/credentials.service";
 import { computeStats } from "../src/api/projects/stats";
@@ -190,6 +190,53 @@ describe("orchestrator (sim runner, in-memory store)", () => {
     const blocked = await store.getTask(dependent.id);
     expect(blocked?.status).toBe(TaskStatus.Failed);
     expect(blocked?.feedback).toMatch(/Blocked/);
+  });
+
+  /**
+   * Skills asked for at intake must be on the project BEFORE planning runs — the planner
+   * is bound by them too, and it is dispatched (unawaited) from inside intake.
+   */
+  it("stores the project's skills at intake, before anything is planned", async () => {
+    const { store, svc } = await boot();
+    const { projectId } = await svc.intake("CRM", "build a mini CRM", 25, {
+      skills: [
+        { name: "security", source: "library", content: null, roles: [] },
+        { name: "house-style", source: "custom", content: "Tabs, never spaces.", roles: [AgentRole.Frontend] },
+      ],
+    });
+    // No await on planning in between: the rows are there as soon as intake returns.
+    const skills = await store.listProjectSkills(projectId);
+    expect(skills.map((s) => s.name)).toEqual(["security", "house-style"]);
+    expect(skills[1].roles).toEqual([AgentRole.Frontend]);
+
+    await settled(store, projectId);
+    await svc.onModuleDestroy();
+    // …and they survive the whole run.
+    expect(await store.listProjectSkills(projectId)).toHaveLength(2);
+  });
+
+  /**
+   * The board labels every card with the model working on it. That label is only worth
+   * anything if it is the router's actual decision for that attempt — so the task's own
+   * `model` must equal the model recorded on the run that ran it.
+   */
+  it("stamps the model that ran an attempt onto the task", async () => {
+    const { store, svc } = await boot();
+    const { projectId } = await svc.intake("CRM", "build a mini CRM", 25);
+    await settled(store, projectId);
+    await svc.onModuleDestroy();
+
+    const tasks = await store.listTasks(projectId);
+    const dispatched = tasks.filter((t) => t.attempts > 0);
+    expect(dispatched.length).toBeGreaterThan(0);
+    for (const t of dispatched) {
+      const runs = await store.listRuns(t.id);
+      expect(t.model, `task "${t.title}" has no model`).toBeTruthy();
+      // The last attempt's model — a fallback swap mid-task must move the label with it.
+      expect(t.model).toBe(runs[runs.length - 1]?.model);
+    }
+    // A task that never ran claims nothing.
+    for (const t of tasks.filter((x) => x.attempts === 0)) expect(t.model).toBeNull();
   });
 });
 

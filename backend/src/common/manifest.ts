@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { AgentRole } from "../entities/enums";
 import { Budgets } from "../engine/types";
@@ -67,24 +67,52 @@ export function loadManifest(dir = AGENTS_DIR): Manifest {
   return raw;
 }
 
-const fileCache = new Map<string, string>();
+/**
+ * Agent markdown, cached against the file's mtime.
+ *
+ * The cache-forever version made the Skills page lie: it promises an edit applies to the
+ * next agent run, but a long-lived daemon kept serving the text it read at boot. Keying
+ * on mtime keeps the read cheap (one stat per run) and keeps the promise true.
+ */
+const fileCache = new Map<string, { mtimeMs: number; text: string }>();
 function readAgentFile(relPath: string, dir = AGENTS_DIR): string {
   const path = join(dir, relPath);
+  let mtimeMs = -1;
+  try {
+    mtimeMs = statSync(path).mtimeMs;
+  } catch {
+    return ""; // a missing optional fragment must not break a run
+  }
   const hit = fileCache.get(path);
-  if (hit !== undefined) return hit;
+  if (hit && hit.mtimeMs === mtimeMs) return hit.text;
   let text = "";
   try {
     text = readFileSync(path, "utf8");
   } catch {
-    text = ""; // a missing optional fragment must not break a run
+    text = "";
   }
-  fileCache.set(path, text);
+  fileCache.set(path, { mtimeMs, text });
   return text;
 }
 
 /** Strip the YAML frontmatter skills carry, keeping the instructional body. */
 function stripFrontmatter(md: string): string {
   return md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").trim();
+}
+
+/** A skill already reduced to its markdown — what `roleProfile` appends to the prompt. */
+export interface ResolvedSkill {
+  name: string;
+  content: string;
+}
+
+/**
+ * Read one skill from the shared library (`agents/skills/<name>.md`). Empty string when
+ * the file is gone: a project referencing a deleted library skill must not break its
+ * runs, it just stops carrying that instruction.
+ */
+export function librarySkillContent(name: string, dir = AGENTS_DIR): string {
+  return stripFrontmatter(readAgentFile(join("skills", `${name}.md`), dir));
 }
 
 export interface RoleProfile {
@@ -109,6 +137,35 @@ export interface RoleProfile {
  * model — the caller decides that from the task's own history, so an experimental model
  * that keeps stalling stops being used for that task.
  */
+/**
+ * The model router itself: which model one role runs on at one complexity tier.
+ *
+ * Kept as its own function because two callers must agree — `roleProfile` (what actually
+ * dispatches) and the `/api/models` read model (what the board promises a card will run
+ * on). A second copy of this chain would silently drift from the first.
+ */
+export function resolveModel(
+  role: AgentRole | string,
+  opts: {
+    /** The task's complexity tier (1..6), when known. */
+    complexity?: number;
+    /** `CLAUDE_DEFAULT_MODEL` — used only when the manifest names no model for the role. */
+    defaultModel?: string;
+    /** Take the role's fallback model instead of its primary one. */
+    useFallback?: boolean;
+    dir?: string;
+  } = {},
+): { model: string; fallbackModel: string | null } {
+  const spec = loadManifest(opts.dir ?? AGENTS_DIR).roles[role];
+  const primary =
+    (opts.complexity !== undefined ? spec?.power?.modelByTier?.[String(opts.complexity)] : undefined) ??
+    spec?.power?.model ??
+    opts.defaultModel ??
+    "sonnet";
+  const fallback = spec?.power?.fallbackModel ?? null;
+  return { model: opts.useFallback && fallback ? fallback : primary, fallbackModel: fallback };
+}
+
 export function roleProfile(
   role: AgentRole,
   overrides: {
@@ -119,6 +176,12 @@ export function roleProfile(
     complexity?: number;
     /** Run this task on the role's fallback model instead of its primary one. */
     useFallback?: boolean;
+    /**
+     * Skills the PROJECT adds on top of the role's own (already resolved to markdown by
+     * the caller — see `projectSkillsFor`). Additive by design: a project can teach its
+     * agents its conventions, but it cannot drop `security` or `worktree-gate`.
+     */
+    projectSkills?: ResolvedSkill[];
   } = {},
 ): RoleProfile {
   const dir = overrides.dir ?? AGENTS_DIR;
@@ -132,26 +195,30 @@ export function roleProfile(
     .filter(Boolean);
   const rolePrompt = spec ? stripFrontmatter(readAgentFile(spec.promptPath, dir)) : "";
 
+  // Project skills are a separate, clearly labelled block: an agent must be able to tell
+  // "this is how this project works" from "this is how your role always works".
+  const projectSkills = (overrides.projectSkills ?? [])
+    .map((s) => ({ name: s.name, body: stripFrontmatter(s.content).trim() }))
+    .filter((s) => s.body);
+
   const systemPrompt = [
     rolePrompt,
     skills.length ? `## Skills you must follow\n\n${skills.join("\n\n---\n\n")}` : "",
+    projectSkills.length
+      ? `## Project skills (this project only — binding)\n\n${projectSkills
+          .map((s) => `### ${s.name}\n\n${s.body}`)
+          .join("\n\n---\n\n")}`
+      : "",
   ]
     .filter(Boolean)
     .join("\n\n---\n\n");
 
-  const primary =
-    (overrides.complexity !== undefined
-      ? spec?.power?.modelByTier?.[String(overrides.complexity)]
-      : undefined) ??
-    spec?.power?.model ??
-    overrides.defaultModel ??
-    "sonnet";
-  const fallback = spec?.power?.fallbackModel ?? null;
+  const { model, fallbackModel } = resolveModel(role, { ...overrides, dir });
 
   return {
     role,
-    model: overrides.useFallback && fallback ? fallback : primary,
-    fallbackModel: fallback,
+    model,
+    fallbackModel,
     budgets: {
       maxAttempts: base.maxAttempts,
       maxTurns: spec?.power?.maxTurns ?? base.maxTurns,

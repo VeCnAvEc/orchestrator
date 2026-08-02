@@ -15,7 +15,7 @@ import { RunResult } from "../../driver/types";
 import { buildPlannerPrompt, parsePlan } from "../../engine/planner";
 import { Plan, PlanMode } from "../../engine/types";
 import { AgentRole } from "../../entities/enums";
-import { roleProfile } from "../../common/manifest";
+import { ResolvedSkill, roleProfile } from "../../common/manifest";
 import {
   changedFilesOnBranch,
   ensureGateCacheDir,
@@ -202,12 +202,14 @@ export async function planWithAgent(args: {
   repoSummary?: string;
   /** Caps one task runs under, so the planner sizes tasks to fit them. */
   budgets?: { maxTurns: number; maxUsdPerTask: number };
+  /** The project's own skills that apply to the planner (resolved to markdown). */
+  projectSkills?: ResolvedSkill[];
   maxMinutes?: number;
   bin?: string;
   argvPrefix?: string[];
   onEvent?: (e: StreamEvent) => void;
 }): Promise<PlanRunResult> {
-  const profile = roleProfile(AgentRole.Planner);
+  const profile = roleProfile(AgentRole.Planner, { projectSkills: args.projectSkills });
   const model = args.model ?? profile.model;
   const agent = new ClaudeAgent({
     model,

@@ -9,12 +9,13 @@ import {
 } from "../../entities/enums";
 import {
   EventView,
+  ProjectSkillView,
   ProjectView,
   RunView,
   StoreEvent,
   TaskView,
 } from "./types";
-import { IStore, NewTask, SpendState } from "./store.interface";
+import { IStore, NewProjectSkill, NewTask, SpendState } from "./store.interface";
 
 /**
  * In-memory store + event bus. It is the single source of truth for the default
@@ -29,6 +30,7 @@ export class StoreService implements IStore {
   private readonly tasks = new Map<string, TaskView>();
   private readonly runs = new Map<string, RunView>();
   private readonly events = new Map<string, EventView[]>(); // runId -> events
+  private readonly skills = new Map<string, ProjectSkillView[]>(); // projectId -> skills
 
   constructor() {
     this.bus.setMaxListeners(1000);
@@ -99,7 +101,20 @@ export class StoreService implements IStore {
       }
       this.tasks.delete(task.id);
     }
+    this.skills.delete(id);
     this.projects.delete(id);
+  }
+
+  // ── Project skills ────────────────────────────────────────
+  async listProjectSkills(projectId: string): Promise<ProjectSkillView[]> {
+    return this.skills.get(projectId) ?? [];
+  }
+
+  async setProjectSkills(projectId: string, skills: NewProjectSkill[]): Promise<ProjectSkillView[]> {
+    if (!this.projects.has(projectId)) throw new Error(`project ${projectId} not found`);
+    const rows = skills.map((s) => ({ ...s, id: randomUUID(), projectId, createdAt: this.now() }));
+    this.skills.set(projectId, rows);
+    return rows;
   }
 
   private recomputeProject(p: ProjectView) {
@@ -219,6 +234,7 @@ export class StoreService implements IStore {
       humanRequest: null,
       complexity: 3,
       priority: 0,
+      model: null,
       progressCommits: 0,
       tokensIn: 0,
       tokensOut: 0,

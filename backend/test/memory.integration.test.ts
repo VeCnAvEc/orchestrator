@@ -1,6 +1,6 @@
 import { DataSource } from "typeorm";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { Event, Project, Run, Task } from "../src/entities";
+import { Event, Project, ProjectSkill, Run, Task } from "../src/entities";
 import { MIGRATIONS } from "../src/migrations";
 import { TypeOrmStore } from "../src/api/store/typeorm-store";
 import { LocalEmbedder, PgMemory, QdrantClient, attemptMemory, renderMemory } from "../src/memory";
@@ -28,7 +28,7 @@ beforeAll(async () => {
   const candidate = new DataSource({
     type: "postgres",
     url: config.databaseUrl,
-    entities: [Project, Task, Run, Event],
+    entities: [Project, ProjectSkill, Task, Run, Event],
     migrations: MIGRATIONS,
     migrationsRun: true,
     synchronize: false,

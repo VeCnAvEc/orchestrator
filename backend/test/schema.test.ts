@@ -6,6 +6,7 @@ import {
   AgentRole,
   Event,
   Project,
+  ProjectSkill,
   ProjectStatus,
   Run,
   RunStatus,
@@ -49,7 +50,7 @@ describe("schema — entity round-trip (pg-mem)", () => {
     });
     ds = db.adapters.createTypeormDataSource({
       type: "postgres",
-      entities: [Project, Task, Run, Event],
+      entities: [Project, ProjectSkill, Task, Run, Event],
       synchronize: false,
     }) as DataSource;
     await ds.initialize();

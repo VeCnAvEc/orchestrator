@@ -45,6 +45,61 @@ export function RoleBadge({ role }: { role: AgentRole }) {
   );
 }
 
+/**
+ * Model families, coloured so a board full of cards can be scanned for "what is this
+ * plan actually running on" without reading. Matched on a substring because the manifest
+ * may name either an alias (`opus`) or a full id (`claude-opus-5`).
+ */
+const MODEL_COLORS: [test: string, cls: string][] = [
+  ["fable", "text-fuchsia-300 ring-fuchsia-500/30 bg-fuchsia-500/10"],
+  ["opus", "text-violet-300 ring-violet-500/30 bg-violet-500/10"],
+  ["sonnet", "text-sky-300 ring-sky-500/30 bg-sky-500/10"],
+  ["haiku", "text-teal-300 ring-teal-500/30 bg-teal-500/10"],
+];
+
+function modelColor(model: string): string {
+  const hit = MODEL_COLORS.find(([t]) => model.toLowerCase().includes(t));
+  return hit ? hit[1] : "text-slate-300 ring-slate-600 bg-slate-800";
+}
+
+/** `claude-haiku-4-5-20251001` → `haiku-4-5`. The full id stays in the tooltip. */
+export function shortModel(model: string): string {
+  return model.replace(/^claude-/, "").replace(/-\d{8}$/, "");
+}
+
+/**
+ * Which model is working on this task. `planned` means the task has not been dispatched
+ * yet, so this is the router's intent (what it *will* run on) rather than a fact — shown
+ * dimmed with an arrow so the two are never confused.
+ */
+export function ModelBadge({
+  model,
+  running = false,
+  planned = false,
+}: {
+  model: string;
+  running?: boolean;
+  planned?: boolean;
+}) {
+  const title = planned
+    ? `Will run on ${model} (role + complexity tier decide; change the tier to change the model)`
+    : running
+      ? `Running on ${model}`
+      : `Last ran on ${model}`;
+  return (
+    <span
+      title={title}
+      className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] ring-1 ring-inset ${
+        planned ? "bg-slate-800/60 text-slate-500 ring-slate-700" : modelColor(model)
+      }`}
+    >
+      {running && <span className="h-1 w-1 animate-pulse rounded-full bg-current" />}
+      {planned && <span className="text-slate-600">→</span>}
+      {shortModel(model)}
+    </span>
+  );
+}
+
 export function ProgressBar({ value }: { value: number }) {
   return (
     <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">

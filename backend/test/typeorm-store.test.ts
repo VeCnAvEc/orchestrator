@@ -4,7 +4,7 @@ import { DataSource } from "typeorm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { TypeOrmStore } from "../src/api/store/typeorm-store";
 import { AgentRole, RunStatus, TaskStatus } from "../src/entities/enums";
-import { Event, Project, Run, Task } from "../src/entities";
+import { Event, Project, ProjectSkill, Run, Task } from "../src/entities";
 
 /** Validates the Postgres-backed store against an in-memory Postgres (pg-mem). */
 describe("TypeOrmStore (pg-mem)", () => {
@@ -23,7 +23,7 @@ describe("TypeOrmStore (pg-mem)", () => {
     }
     ds = db.adapters.createTypeormDataSource({
       type: "postgres",
-      entities: [Project, Task, Run, Event],
+      entities: [Project, ProjectSkill, Task, Run, Event],
       synchronize: false,
     }) as DataSource;
     await ds.initialize();
@@ -128,6 +128,32 @@ describe("TypeOrmStore (pg-mem)", () => {
     expect(await store.listTasks(project.id)).toHaveLength(0);
     expect(await store.listRuns(task.id)).toHaveLength(0);
     expect(await store.listEvents(run.id)).toHaveLength(0);
+  });
+
+  it("stores a project's own skills and replaces the set as one thing", async () => {
+    const project = await store.createProject("P", "s", 0);
+    expect(await store.listProjectSkills(project.id)).toEqual([]);
+
+    await store.setProjectSkills(project.id, [
+      { name: "security", source: "library", content: null, roles: [] },
+      { name: "house-style", source: "custom", content: "Tabs, never spaces.", roles: [AgentRole.Frontend] },
+    ]);
+    const stored = await store.listProjectSkills(project.id);
+    expect(stored.map((s) => s.name)).toEqual(["security", "house-style"]);
+    // A library skill stores no text — the file stays the source of truth.
+    expect(stored[0]).toMatchObject({ source: "library", content: null, roles: [] });
+    expect(stored[1]).toMatchObject({ source: "custom", content: "Tabs, never spaces.", roles: ["frontend"] });
+
+    await store.setProjectSkills(project.id, [
+      { name: "house-style", source: "custom", content: "Spaces after all.", roles: [] },
+    ]);
+    const after = await store.listProjectSkills(project.id);
+    expect(after.map((s) => s.name)).toEqual(["house-style"]);
+    expect(after[0].content).toBe("Spaces after all.");
+
+    // Deleting the project takes its skills with it.
+    await store.deleteProject(project.id);
+    expect(await store.listProjectSkills(project.id)).toEqual([]);
   });
 
   // NOTE: the transactional budget (`addSpend`) is verified against a REAL Postgres in
