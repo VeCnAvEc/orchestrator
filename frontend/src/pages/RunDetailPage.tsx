@@ -491,6 +491,15 @@ function AssistantPanel({ taskId }: { taskId: string }) {
   const [busy, setBusy] = useState(false);
   const [history, setHistory] = useState<QA[]>([]);
   const tail = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLTextAreaElement>(null);
+
+  /** Grow the box with the text, up to the CSS max-height, then let it scroll. */
+  const grow = () => {
+    const el = box.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${el.scrollHeight}px`;
+  };
 
   // Keep the newest exchange in view — including the pending one, which is the whole
   // point: you should see your own question the instant you send it.
@@ -502,6 +511,8 @@ function AssistantPanel({ taskId }: { taskId: string }) {
     const q = msg.trim();
     if (!q || busy) return;
     setMsg("");
+    // The box grew with the question; shrink it back now that it is gone.
+    requestAnimationFrame(grow);
     setBusy(true);
     // The question lands in the thread immediately; the answer fills in underneath it.
     setHistory((h) => [...h, { q, a: null }]);
@@ -538,7 +549,8 @@ function AssistantPanel({ taskId }: { taskId: string }) {
                   transition={{ duration: 0.15 }}
                   className="text-xs"
                 >
-                  <p className="text-slate-400">
+                  {/* pre-wrap: a pasted stack trace must keep its shape. */}
+                  <p className="whitespace-pre-wrap text-slate-400">
                     <span className="font-semibold text-slate-300">You:</span> {qa.q}
                   </p>
                   {qa.a === null ? (
@@ -557,14 +569,29 @@ function AssistantPanel({ taskId }: { taskId: string }) {
               <div ref={tail} />
             </div>
           )}
-          <div className="flex gap-2">
-            <input
+          <div className="flex items-end gap-2">
+            {/* A textarea, not an input: questions about a failed gate want a pasted
+                error under them. Enter sends, Shift+Enter breaks the line. */}
+            <textarea
+              ref={box}
               value={msg}
-              onChange={(e) => setMsg(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && void ask()}
-              placeholder={busy ? "Waiting for the answer…" : "Explain this task / why did it fail / translate the feedback…"}
+              rows={1}
+              onChange={(e) => {
+                setMsg(e.target.value);
+                grow();
+              }}
+              onKeyDown={(e) => {
+                // isComposing: mid-IME Enter commits the candidate, it does not send.
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  void ask();
+                }
+              }}
+              placeholder={
+                busy ? "Waiting for the answer…" : "Explain this task / why did it fail / translate the feedback…"
+              }
               disabled={busy}
-              className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm disabled:opacity-60"
+              className="max-h-40 min-w-0 flex-1 resize-none overflow-y-auto rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm leading-relaxed disabled:opacity-60"
             />
             <button
               onClick={() => void ask()}
@@ -582,6 +609,10 @@ function AssistantPanel({ taskId }: { taskId: string }) {
               {busy ? "Asking" : "Ask"}
             </button>
           </div>
+          <p className="mt-1.5 text-[10px] text-slate-600">
+            <span className="font-mono text-slate-500">Enter</span> sends ·{" "}
+            <span className="font-mono text-slate-500">Shift+Enter</span> new line
+          </p>
         </div>
       )}
     </div>
