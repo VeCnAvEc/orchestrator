@@ -5,7 +5,30 @@
 
 ## STATUS (updated 2026-08-02)
 
-**✅ THE WHOLE BACKLOG IS DONE.** Bugs **0a, 0b** and items **#1–#14** are shipped, with
+**Bugs 0a, 0b and items #1–#14 are shipped. #15 is OPEN** (added 2026-08-02 — `writeScope`
+is declared in the manifest and enforced nowhere; read it before trusting role boundaries).
+
+Shipped after #14, on the same branch (`feat/backlog-12-13-14`):
+- **The model on every task card** — `task.model` is stamped when an attempt starts and
+  backfilled from run history; a task that has not run yet shows what it *will* run on, via
+  `GET /api/models`. The endpoint and the dispatcher share one `resolveModel`, so the board's
+  promise and the actual run cannot drift.
+- **Per-project skills** — `/skills` is the shared library, projects reference it (an edit
+  there reaches the next run of every project using it) and can carry their own markdown.
+  Additive on top of the role's own skills, narrowable to roles, deduplicated by content so
+  picking a skill a role already has does not send it twice. Intake is now two steps, so the
+  choice is asked rather than scrolled past. Fixed on the way: `readAgentFile` cached forever,
+  which made "edits apply to the next agent run" false for any long-lived daemon.
+- **The gate speaks Rust** — a repo with a `Cargo.toml` gets `cargo check → fmt → clippy
+  (-D warnings) → test → build`; a polyglot repo gets both halves. `CARGO_TARGET_DIR` points
+  at the per-task cache so a retry is not a cold rebuild, cargo stages get their own timeout,
+  and the test stage narrows to a single crate when the diff lives in one. A missing component
+  is skipped, like an npm script the repo never defined. Needs a linker: on Windows that means
+  MSVC build tools, without which `cargo test`/`build` cannot run at all.
+
+Historic note, still true of #1–#14:
+
+**✅** Bugs **0a, 0b** and items **#1–#14** are shipped, with
 **221 backend tests passing serially**, typecheck + lint clean, the migration applied to a
 real Postgres 16, and the new UI driven live in a browser. (Every section below still reads
 as a spec; treat all of them as SHIPPED — do not redo. Git history has the commits: e.g.
@@ -207,6 +230,44 @@ domain, add a payment method, complete OAuth consent screens, upload to an app s
 - Dependents stay blocked (not failed) until the human provides what's needed, then resume.
 - This is what lets the orchestrator build things like a real Telegram/Facebook app end to end:
   it does everything it can, and cleanly parks the few steps only a human can perform.
+
+## 15. `writeScope` is declared but never enforced — decide what it is
+Found 2026-08-02 while assigning project skills to roles.
+
+`agents/manifest.json` gives every role a `writeScope` (`backend/**`, `frontend/**`,
+`{backend,frontend}/**/*.{spec,test,e2e}.*`, `none`). `roleProfile` reads it into
+`RoleProfile.writeScope` — and **nothing else in the codebase ever reads it.** Three
+references in total, all inside `backend/src/common/manifest.ts`. It is not in the system
+prompt, not in the PreToolUse hook, not checked at merge.
+
+So today a designer agent can rewrite the Rust engine, a QA agent can edit production code
+instead of tests, and nothing notices. Isolation is real (git worktrees + the gate), but
+*role* isolation is currently fiction. The manifest advertises a control that does not exist,
+which is worse than not advertising it — see the same argument in `agents/skills/security.md`
+about the denylist ("a prompt saying don't run rm -rf is not a control").
+
+**What makes this non-trivial:** a fixed glob per role only fits repos laid out as
+`backend/` + `frontend/`. The arbitrage-desk spec uses `apps/` + `crates/` + `packages/`, and
+those scopes match nothing in it. Enforcing the current values as-is would have blocked every
+agent on its first task. So this is a design decision, not a one-line fix.
+
+Options, roughly in order of how much they promise:
+1. **Delete the field.** Honest, one commit, and the manifest stops claiming a control it
+   does not have. Role boundaries stay a matter of prompt + skills.
+2. **Put it in the system prompt.** Cheap, and it does change behaviour — but it is a request,
+   not a control, and it must be described as one.
+3. **Enforce it in the PreToolUse hook** (`backend/src/driver/deny-hook.mjs` already exists,
+   already exits 2 to block, already reads the manifest). Real enforcement for `Edit`/`Write`,
+   and it must handle the multi-root problem: either per-project overrides (they would sit
+   naturally next to project skills, which are already per-project), or scopes expressed as
+   intent (`role: frontend` → the project declares where its frontend lives) rather than as
+   a path glob baked into the roster.
+   Note the hook only sees tool calls, so an agent writing a file via `Bash` (`cat > x`) would
+   bypass a naive check — the guard has to cover that path too or admit it does not.
+
+Whatever is chosen, the acceptance test is the same: a designer agent attempting to write
+outside its scope is stopped (or the field is gone), and the check does not fire on a repo
+whose layout differs from the manifest author's assumptions.
 
 ---
 ### Notes for when we start
