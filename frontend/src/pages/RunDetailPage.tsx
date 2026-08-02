@@ -1,3 +1,4 @@
+import { motion, useReducedMotion } from "framer-motion";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { api } from "../api";
@@ -434,7 +435,54 @@ function NeedsYouPanel({ taskId, request }: { taskId: string; request: HumanRequ
   );
 }
 
-type QA = { q: string; a: string };
+/** `a: null` means the question is out and the answer has not come back yet. */
+type QA = { q: string; a: string | null; failed?: boolean };
+
+/**
+ * "It is working, and it has been working for this long."
+ *
+ * The assistant spawns a real agent, so an answer can take tens of seconds. A disabled
+ * button is not feedback — it looks the same as a page that has died. The elapsed count
+ * is the part that actually reassures: it proves something is still happening.
+ */
+function Thinking() {
+  const reduce = useReducedMotion();
+  const [ms, setMs] = useState(0);
+
+  useEffect(() => {
+    const started = Date.now();
+    const id = setInterval(() => setMs(Date.now() - started), 100);
+    return () => clearInterval(id);
+  }, []);
+
+  return (
+    <p
+      role="status"
+      aria-live="polite"
+      className="mt-1 flex items-center gap-2 rounded-lg bg-slate-800/60 p-2 text-slate-400"
+    >
+      <span className="flex items-center gap-1" aria-hidden="true">
+        {[0, 1, 2].map((i) =>
+          reduce ? (
+            <span key={i} className="h-1.5 w-1.5 rounded-full bg-slate-500" />
+          ) : (
+            <motion.span
+              key={i}
+              className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+              animate={{ opacity: [0.2, 1, 0.2] }}
+              transition={{ duration: 1.1, repeat: Infinity, ease: "easeInOut", delay: i * 0.18 }}
+            />
+          ),
+        )}
+      </span>
+      thinking
+      {/* Fixed width so the seconds ticking over cannot nudge the layout. */}
+      <span className="w-10 text-right font-mono text-[10px] tabular-nums text-slate-500">
+        {(ms / 1000).toFixed(1)}s
+      </span>
+    </p>
+  );
+}
 
 /** In-app AI assistant for a task (#6): ask a question, get an answer with the task's context. */
 function AssistantPanel({ taskId }: { taskId: string }) {
@@ -442,17 +490,28 @@ function AssistantPanel({ taskId }: { taskId: string }) {
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
   const [history, setHistory] = useState<QA[]>([]);
+  const tail = useRef<HTMLDivElement>(null);
+
+  // Keep the newest exchange in view — including the pending one, which is the whole
+  // point: you should see your own question the instant you send it.
+  useEffect(() => {
+    tail.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [history.length, busy]);
 
   async function ask() {
     const q = msg.trim();
     if (!q || busy) return;
     setMsg("");
     setBusy(true);
+    // The question lands in the thread immediately; the answer fills in underneath it.
+    setHistory((h) => [...h, { q, a: null }]);
+    const settle = (a: string, failed?: boolean) =>
+      setHistory((h) => h.map((qa, i) => (i === h.length - 1 ? { ...qa, a, failed } : qa)));
     try {
       const { answer } = await api.askAssistant(taskId, q);
-      setHistory((h) => [...h, { q, a: answer }]);
-    } catch {
-      setHistory((h) => [...h, { q, a: "(assistant failed — is the claude CLI available?)" }]);
+      settle(answer);
+    } catch (e) {
+      settle(`Could not reach the assistant: ${(e as Error).message}`, true);
     } finally {
       setBusy(false);
     }
@@ -470,15 +529,32 @@ function AssistantPanel({ taskId }: { taskId: string }) {
       {open && (
         <div className="border-t border-slate-800 p-4">
           {history.length > 0 && (
-            <div className="mb-3 flex flex-col gap-3">
+            <div className="mb-3 flex max-h-96 flex-col gap-3 overflow-y-auto">
               {history.map((qa, i) => (
-                <div key={i} className="text-xs">
+                <motion.div
+                  key={i}
+                  initial={{ opacity: 0, y: 4 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.15 }}
+                  className="text-xs"
+                >
                   <p className="text-slate-400">
                     <span className="font-semibold text-slate-300">You:</span> {qa.q}
                   </p>
-                  <p className="mt-1 whitespace-pre-wrap rounded-lg bg-slate-800/60 p-2 text-slate-200">{qa.a}</p>
-                </div>
+                  {qa.a === null ? (
+                    <Thinking />
+                  ) : (
+                    <p
+                      className={`mt-1 whitespace-pre-wrap rounded-lg p-2 ${
+                        qa.failed ? "bg-rose-500/10 text-rose-200" : "bg-slate-800/60 text-slate-200"
+                      }`}
+                    >
+                      {qa.a}
+                    </p>
+                  )}
+                </motion.div>
               ))}
+              <div ref={tail} />
             </div>
           )}
           <div className="flex gap-2">
@@ -486,16 +562,24 @@ function AssistantPanel({ taskId }: { taskId: string }) {
               value={msg}
               onChange={(e) => setMsg(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && void ask()}
-              placeholder="Explain this task / why did it fail / translate the feedback…"
+              placeholder={busy ? "Waiting for the answer…" : "Explain this task / why did it fail / translate the feedback…"}
               disabled={busy}
-              className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm"
+              className="min-w-0 flex-1 rounded border border-slate-700 bg-slate-800 px-3 py-1.5 text-sm disabled:opacity-60"
             />
             <button
               onClick={() => void ask()}
-              disabled={busy}
-              className="rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-slate-950 hover:bg-emerald-500 disabled:opacity-50"
+              disabled={busy || !msg.trim()}
+              className="flex items-center gap-1.5 rounded bg-emerald-600 px-3 py-1.5 text-sm font-medium text-slate-950 hover:bg-emerald-500 disabled:opacity-50"
             >
-              {busy ? "…" : "Ask"}
+              {busy && (
+                <motion.span
+                  className="h-3 w-3 rounded-full border-2 border-slate-950/30 border-t-slate-950"
+                  animate={{ rotate: 360 }}
+                  transition={{ duration: 0.8, repeat: Infinity, ease: "linear" }}
+                  aria-hidden="true"
+                />
+              )}
+              {busy ? "Asking" : "Ask"}
             </button>
           </div>
         </div>
