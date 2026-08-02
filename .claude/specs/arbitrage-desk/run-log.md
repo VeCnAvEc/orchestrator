@@ -44,8 +44,46 @@ once, and the evidence is that it does not fit in a T3 budget.
 Note it is also the task whose earlier work was destroyed by the worktree incident
 (backlog #16), so it has been writing the same code from scratch three times.
 
+## Publishing
+
+The target repo is now `github.com/VeCnAvEc/Cross-Venue-Arbitrage-Desk` (private). The
+orchestrator itself has no notion of a remote — it merges a green task into `main` and stops
+there — so the watcher pushes `main` after every merge. The token lives in the Windows
+credential store; `.git/config` holds a clean URL. Verified by comparing local and remote
+`main`, not by trusting the exit code.
+
+**The token pasted into the chat should be revoked and reissued** — it is in the session log.
+
 ## Timeline
 
-(appended as events arrive)
+- **23:27** — watch armed. Resumed the project; 2 running, 10 queued. 7/62, $33.32.
+- **23:42** — 7/62, $40.82. Two tasks in flight (`arb-math: cost model` T2/haiku,
+  `Component kit` T4/sonnet), both first attempt.
+- **23:53** — **8/62**, $47.29. First auto-push; remote `main` confirmed at the same commit.
+- **00:05** — **9/62**, $50.18, pushed. No failures since the resume.
 
-- **03:0x** — watch armed. Resumed the project; 2 running, 10 queued.
+## Money — the conclusion that matters for the morning
+
+Measured on this run, not estimated:
+
+| | |
+|---|---|
+| Spent | **$50.18** for **9** merged tasks |
+| Cost per merged task, run to date | **$5.58** |
+| Cost per merged task, since the watch began | **$8.43** (2 tasks for $16.86) |
+| Remaining | 53 tasks |
+
+At the run-to-date rate that is **~$296 to finish**; at tonight's rate, **~$447**. The budget
+is $160 and the watcher pauses at $140.
+
+**So the run will not reach the end of the plan.** Expect it to stop around **20 of 62
+tasks**, some time after 04:00, with the remaining ~42 untouched. That is not a failure of
+the run — it is the plan being roughly three times larger than the money allotted to it.
+
+For comparison, the Dota Match Tracker finished 29 tasks for $88.65 — **$3.06 each**. This
+project costs 1.8–2.7× more per task, which is what a Rust workspace plus a cold `cargo`
+gate plus a much denser spec buys.
+
+The decision in the morning is therefore not "why did it stop" but **which of the three**:
+raise the budget to ~$300 and let it run; cut the plan (§12 admin panel is the obvious
+candidate, it is worth ~10 tasks); or accept a partial build and stop at the API + engine.
