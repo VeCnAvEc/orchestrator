@@ -121,3 +121,50 @@ The EVM task was revived from the board with the standard +$4 grant. The cap bec
 `tier + boost` = $12, and the task has already spent $13.15 — so its next attempt is
 **certain** to run, spend more, and fail on the same check. Expect roughly another $5–7
 gone for nothing unless its tier is raised instead. Also recorded under #17.
+
+## 00:49 — the same bug again, and the work is recoverable
+
+**"apps/api: Fastify scaffold…"** (dispatched at T3+$4 = $12 cap) failed with
+`task budget exhausted ($14.3788 ≥ $12)`.
+
+| attempt | outcome | turns | cost | gate |
+|---|---|---|---|---|
+| earlier | ok | 92 | $4.47 | red at `committed` |
+| last | ok | 117 | $6.32 | **passed — all 10 stages green** |
+
+Second confirmed instance of **#17** in ninety minutes. Together the two discarded
+**$27.53** of finished, gate-verified work.
+
+Worth noting what the last attempt actually produced: `feat(api): NestJS scaffold with typed
+config, TypeORM, BullMQ, pino` — **27 files, 7 646 insertions**. The `api-nestjs` skill added
+mid-run did its job; the framework switch landed correctly, and then the money check threw
+the result away.
+
+### The system says one thing and does another
+
+The feedback on both tasks reads **"## Stopped — the work is kept, not thrown away"**, and
+`supervisor.ts` genuinely intends that (`preserve = cutOff || budgetStop || humanRequest` →
+`discard`, which keeps the branch). **But both task branches are gone** — only the two
+branches of the currently-running tasks exist. So either the preserve path is not doing what
+it claims, or something later deletes the branch. Worth chasing in the morning; the handover
+report promising a branch that is not there is its own bug.
+
+### The work is still recoverable — for now
+
+It survives as unreferenced commits. I tagged them so `git gc` cannot prune them (a
+protective measure, not a fix — nothing about the run changed):
+
+| tag | what it is |
+|---|---|
+| `rescue/a71f49ca` | **NestJS API scaffold** — 27 files, +7 646/−1 394, 02:48 |
+| `rescue/evm-chain-adapter` (`f0fdb0b`) | **EVM ChainAdapter (viem)** — 8 files, +1 024, 00:52 |
+
+Ten more tags of the form `rescue/<sha>` cover other unreferenced work found in the same
+sweep — Solana Devnet and Polkadot Westend adapters, the Binance Spot Testnet venue adapter,
+V3 tick-walk and constant-product AMM math, order-book walking, arb-engine risk checks.
+**Not all of those are green work discarded by #17** — a branch destroyed after a red gate is
+the system behaving correctly. They are tagged so the morning can decide, not because they
+are all salvage.
+
+`git tag -l "rescue/*"` in `workspace/e2feb1ac-…` lists them; `git diff main...<tag>` shows
+what each holds.
