@@ -195,3 +195,24 @@ crates, the chain/venue adapters, and the design work.
 Estimated waste attributable to #17 on this run so far: **$27.53 discarded directly**, plus
 whatever the next attempt of `apps/api` costs, plus the three earlier rebuilds of the same
 task (worktree incident #16 destroyed the first, a red gate the second).
+
+## 01:20 — what the night will actually deliver
+
+15/62 done, $83.47. Eleven tasks remain alive and **all eleven are reachable** — none of
+them depends on the blocked `apps/api`:
+
+`arb-math` V3 tick-walk · `arb-math` cost model · `arb-engine` opportunity detection ·
+`arb-engine` sizing · `arb-engine` execution plan · `arb-cli` NDJSON binary · golden fixtures
+binding the Rust structs to the zod schemas · DEX pool readers (Uniswap V2/V3, Pancake V2,
+Solana) · adapter conformance suite.
+
+That is the **entire deterministic half of the product** — the part the spec cares most
+about, and the part that is exhaustively testable. So the night is not wasted: by morning
+the Rust engine and the adapters should be complete and merged, and the run will stall at
+the boundary where everything needs the API.
+
+**Second prediction on the record:** eleven tasks at the observed ~$5 each is ~$55, landing
+the run at roughly **$138** — within a couple of dollars of the $140 pause threshold. So the
+watcher's pause and the work running out are likely to happen at nearly the same moment.
+Whichever arrives first, the outcome is the same: ~26 of 62 tasks done, everything behind
+`apps/api` untouched.
