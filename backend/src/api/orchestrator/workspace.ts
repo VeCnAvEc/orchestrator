@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
 import { git } from "../../driver/worktree";
 import { CheckStage, GateStage } from "../../engine/gate";
+import { cargoStages, cargoToolchain, findCargoRoot, singleChangedCrate } from "./cargo-gate";
 
 /**
  * The target repo the orchestrator builds INTO (one git repo per project, under
@@ -373,6 +374,24 @@ export async function resolveGateStages(
   tuning: GateTuning = {},
 ): Promise<GateStage[]> {
   const stages: GateStage[] = [committedStage(base)];
+
+  // Rust half. A repo can be all-cargo, all-npm or both; the stages are appended in the
+  // same cheap-first order, so a polyglot repo still fails fast on the cheapest check.
+  const cargoRoot = await findCargoRoot(cwd, (d) => readdir(d));
+  if (cargoRoot !== null) {
+    const toolchain = await cargoToolchain();
+    const crate =
+      tuning.scope !== "full" && scopable(tuning.changedFiles)
+        ? await singleChangedCrate(cwd, cargoRoot, tuning.changedFiles!)
+        : null;
+    stages.push(
+      ...cargoStages(cargoRoot, toolchain, {
+        cacheDir: tuning.cacheDir ? join(tuning.cacheDir, "cargo-target") : undefined,
+        crate,
+      }),
+    );
+  }
+
   let scripts: Record<string, string> = {};
   try {
     const pkg = JSON.parse(await readFile(join(cwd, "package.json"), "utf8")) as {
@@ -380,7 +399,7 @@ export async function resolveGateStages(
     };
     scripts = pkg.scripts ?? {};
   } catch {
-    return stages; // no package.json yet — the commit check is the whole gate
+    return stages; // no package.json — cargo (if any) and the commit check are the gate
   }
 
   const cache = tuning.cacheDir;

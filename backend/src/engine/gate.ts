@@ -29,6 +29,19 @@ export interface CommandStage {
    * which is exactly when the plain command deserves a chance.
    */
   hardFailCodes?: number[];
+  /**
+   * Extra environment for this stage, merged over the daemon's own. Used to point a
+   * toolchain at a per-task cache (`CARGO_TARGET_DIR`) so a second attempt is not a
+   * cold rebuild — for Rust that is the difference between a gate of seconds and one
+   * of minutes, paid for on every retry.
+   */
+  env?: Record<string, string>;
+  /**
+   * Per-stage timeout override. A cold `cargo build` that pulls a dependency tree can
+   * take many minutes on its first run; killing it at the default would turn "slow" into
+   * "red" and cost the task a retry for something that was never wrong.
+   */
+  timeoutMs?: number;
 }
 
 /**
@@ -92,6 +105,7 @@ function spawnStage(
       cwd,
       shell: useShell,
       windowsHide: true,
+      ...(stage.env ? { env: { ...process.env, ...stage.env } } : {}),
     });
     let out = "";
     const append = (c: Buffer) => {
@@ -131,10 +145,12 @@ async function runStage(
   cwd: string,
   timeoutMs: number,
 ): Promise<GateStageResult> {
-  const first = await spawnStage(stage, stage.args, cwd, timeoutMs);
+  // A stage may need longer than the gate's default (a cold `cargo build` does).
+  const limit = stage.timeoutMs ?? timeoutMs;
+  const first = await spawnStage(stage, stage.args, cwd, limit);
   if (first.passed || !stage.fallbackArgs) return first;
   if (first.exitCode !== null && stage.hardFailCodes?.includes(first.exitCode)) return first;
-  return spawnStage({ ...stage, scope: undefined }, stage.fallbackArgs, cwd, timeoutMs);
+  return spawnStage({ ...stage, scope: undefined }, stage.fallbackArgs, cwd, limit);
 }
 
 async function runCheckStage(stage: CheckStage, cwd: string): Promise<GateStageResult> {
