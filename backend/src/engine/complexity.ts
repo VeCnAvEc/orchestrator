@@ -22,13 +22,29 @@ export interface TierSpec {
   maxTurns: number;
 }
 
+/**
+ * Sized from a real 62-task run (Cross-Venue Arbitrage Desk, $116.79, 55 runs), not from
+ * guesswork. Two things that run measured, and both are reflected here:
+ *
+ * **Turns were the binding constraint, money was not.** Merged tasks finished well inside
+ * their money caps (T3 averaged $4.02 of $8, T4 $6.69 of $16) — but they pressed right up
+ * against the turn ceiling: T3 peaked at 115 of 120, T2 at 64 of 70. A run cut off at the
+ * ceiling has already been paid for and produces nothing the gate can even look at, and
+ * then a whole fresh run is bought to redo it. Letting a run finish is cheaper than
+ * re-buying it, so T2 and T3 get room; the money cap remains the real limiter.
+ *
+ * **The upper tiers were pure runaway headroom.** Nothing came near $16, let alone $44,
+ * and those numbers only inflated the worst-case estimate the planner is told about (that
+ * run: $502 against a $160 budget, which is noise, not a warning). Trimmed to roughly 1.3×
+ * the worst observed cost of the tier below plus room to grow.
+ */
 export const TIERS: Record<Complexity, TierSpec> = {
   1: { tier: 1, name: "trivial", maxUsdPerTask: 2, maxTurns: 40 },
-  2: { tier: 2, name: "small", maxUsdPerTask: 4, maxTurns: 70 },
-  3: { tier: 3, name: "moderate", maxUsdPerTask: 8, maxTurns: 120 },
-  4: { tier: 4, name: "large", maxUsdPerTask: 16, maxTurns: 200 },
-  5: { tier: 5, name: "complex", maxUsdPerTask: 28, maxTurns: 320 },
-  6: { tier: 6, name: "very_complex", maxUsdPerTask: 44, maxTurns: 450 },
+  2: { tier: 2, name: "small", maxUsdPerTask: 4, maxTurns: 100 },
+  3: { tier: 3, name: "moderate", maxUsdPerTask: 8, maxTurns: 180 },
+  4: { tier: 4, name: "large", maxUsdPerTask: 12, maxTurns: 240 },
+  5: { tier: 5, name: "complex", maxUsdPerTask: 20, maxTurns: 340 },
+  6: { tier: 6, name: "very_complex", maxUsdPerTask: 32, maxTurns: 450 },
 };
 
 /** The tier a task gets when the planner does not (or cannot) assign one. */
