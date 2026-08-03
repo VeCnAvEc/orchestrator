@@ -345,3 +345,32 @@ pushed.
   promising a branch that does not exist is its own bug.
 - `typecheck` was the most common gate rejection (10 of 18). Worth a look at whether the
   agents are being told enough about the repo's TS config before they write.
+
+---
+
+# NIGHT 2 — after the fixes
+
+Five defects fixed before resuming (#17, #17b, #16, 0b, and a sixth found while verifying:
+the worktree decorator dropped half the port). The recovered NestJS scaffold was merged by
+hand after passing all nine gate stages, which unblocked the 35 tasks behind it. Budget
+raised $160 → $300, since 41 tasks could not be finished on the $43 that was left.
+
+## First measurement, ~1h in
+
+| | before (whole first run) | after the fixes |
+|---|---|---|
+| Gate pass rate | 25 green / 18 red — **58%** | 6 green / 1 red — **85%** |
+| Merged | 21 in 5.6h | 6 in ~55 min |
+| Failures | 3 root, 38 cascaded | **0** |
+| Spend | $116.79 | $22.79 |
+
+Cost per merged task is roughly unchanged (~$3.8), which is the honest read: the fixes did
+not make a task cheaper, they stopped the same task being **bought two and three times**.
+That is where the $41.83 went on night one.
+
+The gate pass rate is the number to watch. 58% → 85% on a small sample, but the mechanism is
+clear: agents now run the gate themselves before committing, so a type error costs a few
+turns inside a loaded context instead of an entire discarded run.
+
+Two `retryable` runs (provider 429s) cost $0.00 and retried cleanly — worth noting that this
+path works as designed.
