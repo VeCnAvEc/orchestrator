@@ -54,6 +54,44 @@ function readUsage(u: unknown): RunUsage {
   };
 }
 
+/**
+ * List prices in USD per MILLION tokens, used ONLY to estimate what a run cost when it was
+ * killed before emitting its result event. Deliberately coarse: this never overrides a real
+ * `total_cost_usd`, and an estimate that is roughly right is worth far more than a zero that
+ * is confidently wrong. Cache reads are the bulk of the volume and the cheapest line, which
+ * is why they are counted separately rather than folded into input.
+ */
+const PRICES: Record<string, { in: number; out: number; cacheRead: number; cacheWrite: number }> = {
+  opus: { in: 15, out: 75, cacheRead: 1.5, cacheWrite: 18.75 },
+  sonnet: { in: 3, out: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+  haiku: { in: 1, out: 5, cacheRead: 0.1, cacheWrite: 1.25 },
+};
+
+const tokensSpent = (u: RunUsage): number =>
+  u.inputTokens + u.outputTokens + u.cacheCreationInputTokens + u.cacheReadInputTokens;
+
+/** The model family named in the stream, so the estimate uses the right price row. */
+function familyOf(events: StreamEvent[]): keyof typeof PRICES {
+  for (const e of events) {
+    const model = String((e.message as { model?: unknown } | undefined)?.model ?? e.model ?? "");
+    if (/opus/i.test(model)) return "opus";
+    if (/haiku/i.test(model)) return "haiku";
+    if (/sonnet|fable/i.test(model)) return "sonnet";
+  }
+  return "sonnet"; // the default model; the middle of the range, so the error is bounded
+}
+
+function estimateCostUsd(u: RunUsage, events: StreamEvent[]): number {
+  const p = PRICES[familyOf(events)];
+  return (
+    (u.inputTokens * p.in +
+      u.outputTokens * p.out +
+      u.cacheReadInputTokens * p.cacheRead +
+      u.cacheCreationInputTokens * p.cacheWrite) /
+    1_000_000
+  );
+}
+
 function readModelUsage(mu: unknown): ModelUsage[] {
   if (!mu || typeof mu !== "object") return [];
   return Object.entries(mu as Record<string, Record<string, unknown>>).map(
@@ -145,6 +183,20 @@ export function buildTelemetry(
     if (result) notes.push("usage summed from assistant messages (no result.usage)");
   }
 
+  // Cost lives ONLY in the result event. A run killed at the wall-clock cap never emits
+  // one, so it used to be recorded as $0.00 — on one project nine such runs consumed
+  // 223M tokens and were, as far as every budget and metric could tell, free. Under-
+  // counting is the dangerous direction: it hides spend and lets a task keep retrying.
+  // So when the result is missing but tokens were burned, the cost is ESTIMATED from
+  // list prices and marked as such — wrong-but-labelled beats silently zero.
+  let costUsd = num(result?.total_cost_usd);
+  let costEstimated = false;
+  if (!result && tokensSpent(usage) > 0) {
+    costUsd = estimateCostUsd(usage, events);
+    costEstimated = true;
+    notes.push(`cost estimated from tokens (no result event): ~$${costUsd.toFixed(4)}`);
+  }
+
   const telemetry: RunTelemetry = {
     outcome,
     isError: result?.is_error === true,
@@ -154,7 +206,8 @@ export function buildTelemetry(
       typeof result?.api_error_status === "number"
         ? (result.api_error_status as number)
         : null,
-    costUsd: num(result?.total_cost_usd),
+    costUsd,
+    costEstimated,
     usage,
     modelUsage: readModelUsage(result?.modelUsage),
     numTurns: num(result?.num_turns),

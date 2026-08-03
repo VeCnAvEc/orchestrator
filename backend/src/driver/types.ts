@@ -44,6 +44,12 @@ export interface RunTelemetry {
   terminalReason?: string;
   apiErrorStatus: number | null;
   costUsd: number;
+  /**
+   * True when `costUsd` was derived from token counts because the run was killed before
+   * it could report its own cost. Budgets still act on it — an estimate is far closer to
+   * the truth than the zero this used to be — but anything shown to a human should say so.
+   */
+  costEstimated?: boolean;
   usage: RunUsage;
   modelUsage: ModelUsage[];
   numTurns: number;

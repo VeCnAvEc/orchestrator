@@ -106,3 +106,52 @@ describe("toMicroUsd", () => {
     expect(toMicroUsd(0.068314)).toBe(68314);
   });
 });
+
+/**
+ * A run killed at the wall-clock cap never emits a result event, and cost lives only there.
+ * It used to be recorded as $0.00 — on one real project nine such runs consumed 223M tokens
+ * and were, to every budget and metric, free. Under-counting is the dangerous direction: it
+ * hides spend and lets a task keep retrying on money nobody can see.
+ */
+describe("cost when the run was killed before it could report", () => {
+  const assistant = (model: string, usage: Record<string, number>) =>
+    JSON.stringify({ type: "assistant", message: { model, usage } });
+
+  it("estimates from tokens instead of reporting zero", () => {
+    const stream = [
+      assistant("claude-sonnet-5", { input_tokens: 1000, output_tokens: 500, cache_read_input_tokens: 100_000 }),
+    ].join("\n");
+    const { telemetry, notes } = buildTelemetry(stream, null);
+
+    expect(telemetry.costUsd).toBeGreaterThan(0);
+    expect(telemetry.costEstimated).toBe(true);
+    // sonnet: 1000 in @ $3/M + 500 out @ $15/M + 100k cache reads @ $0.30/M
+    expect(telemetry.costUsd).toBeCloseTo(0.003 + 0.0075 + 0.03, 4);
+    expect(notes.join(" ")).toMatch(/cost estimated from tokens/);
+  });
+
+  it("prices by the model the stream actually names", () => {
+    const usage = { input_tokens: 1_000_000, output_tokens: 0 };
+    const sonnet = buildTelemetry(assistant("claude-sonnet-5", usage), null).telemetry.costUsd;
+    const opus = buildTelemetry(assistant("claude-opus-5", usage), null).telemetry.costUsd;
+    const haiku = buildTelemetry(assistant("claude-haiku-4-5", usage), null).telemetry.costUsd;
+    expect(haiku).toBeLessThan(sonnet);
+    expect(sonnet).toBeLessThan(opus);
+  });
+
+  it("never overrides a real cost when the result event did arrive", () => {
+    const stream = [
+      assistant("claude-sonnet-5", { input_tokens: 5_000_000, output_tokens: 1_000_000 }),
+      JSON.stringify({ type: "result", subtype: "success", total_cost_usd: 0.42, num_turns: 3 }),
+    ].join("\n");
+    const { telemetry } = buildTelemetry(stream, 0);
+    expect(telemetry.costUsd).toBe(0.42);
+    expect(telemetry.costEstimated).toBeFalsy();
+  });
+
+  it("stays at zero when nothing was consumed", () => {
+    const { telemetry } = buildTelemetry("", null);
+    expect(telemetry.costUsd).toBe(0);
+    expect(telemetry.costEstimated).toBeFalsy();
+  });
+});
