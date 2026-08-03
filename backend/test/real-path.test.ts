@@ -163,7 +163,8 @@ describe("real path: worktree → agent → gate → merge", () => {
 
   it("keeps the work when the money cap stops the task, not just the turn cap", async () => {
     const repoDir = await ensureProjectRepo(workspace, "p9", "Proj", "spec");
-    // The task has already spent its allowance, so this attempt ends on the cap.
+    // The task has already spent its allowance AND the gate rejected this attempt, so the
+    // cap is what ends it. (A green gate is banked regardless of the cap — see below.)
     const res = await executeTask({
       task: { id: "task-broke", role: "backend", priorAttempts: 1 },
       prompt: "implement the thing",
@@ -174,7 +175,9 @@ describe("real path: worktree → agent → gate → merge", () => {
       projectBudgetUsd: 25,
       ports: {
         agent: agentFor("code"),
-        gate: new RealGate("main"),
+        gate: new RealGate("main", [
+          { name: "review", check: async () => ({ passed: false, output: "not good enough" }) },
+        ]),
         worktree: new RealWorktree(repoDir, "main"),
       },
     });
@@ -190,6 +193,37 @@ describe("real path: worktree → agent → gate → merge", () => {
     expect(summary.files).toContain("feature.txt");
     // Nothing merged: main is untouched.
     expect(existsSync(join(repoDir, "feature.txt"))).toBe(false);
+  });
+
+  /**
+   * The money is already spent by the time the gate returns. Refusing to merge a verified
+   * result saves nothing and guarantees paying for the same work again — on one real run
+   * that discarded four green results worth $24.10 and stalled the project behind a task
+   * that had in fact succeeded three times.
+   */
+  it("merges a gate-verified attempt even when it blew through the money cap", async () => {
+    const repoDir = await ensureProjectRepo(workspace, "p10", "Proj", "spec");
+    const res = await executeTask({
+      task: { id: "task-overspent", role: "backend", priorAttempts: 1 },
+      prompt: "implement the thing",
+      model: "sonnet",
+      budgets: { ...budgets, maxUsdPerTask: 0.01 },
+      taskSpentUsd: 5, // wildly over
+      projectSpentUsd: 5,
+      projectBudgetUsd: 25,
+      ports: {
+        agent: agentFor("code"),
+        gate: new RealGate("main"),
+        worktree: new RealWorktree(repoDir, "main"),
+      },
+    });
+
+    expect(res.decision.action).toBe("merge");
+    expect(res.merged).toBe(true);
+    // The overspend is stated rather than hidden.
+    expect(res.decision.reason).toMatch(/over the task cap/);
+    // …and the work is actually on main, which is the whole point.
+    expect(existsSync(join(repoDir, "feature.txt"))).toBe(true);
   });
 
   it("throws the branch away when the attempt was rejected on its merits", async () => {

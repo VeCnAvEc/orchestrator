@@ -527,3 +527,62 @@ describe("a cascade says what caused it", () => {
     expect(downstream?.feedback).toContain('"release"');
   });
 });
+
+/**
+ * A revive that cannot lift the cap above what the task has already spent buys nothing:
+ * the next post-run check sees the same overspend and fails it again. That happened on the
+ * arbitrage run — a $4 grant to a task $5.15 over its cap bought one more run, $3.75, and
+ * the identical failure.
+ */
+describe("reviving a task that is already over its cap", () => {
+  it("tops the grant up to clear the overspend, and says so", async () => {
+    const store = new StoreService();
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory(), new CredentialsService(null));
+    await svc.onModuleInit();
+    const project = await store.createProject("over", "spec", 100_000_000);
+    // T3's cap is $8; this task has spent $13.15 and already holds a $4 boost (cap $12).
+    const task = await store.createTask(
+      store.emptyTask(project.id, {
+        title: "expensive",
+        status: TaskStatus.Failed,
+        complexity: 3,
+        costMicroUsd: 13_150_000,
+        budgetBoostMicroUsd: 4_000_000,
+        feedback: "[fail] task budget exhausted",
+      }),
+    );
+
+    await svc.retryTask(task.id, { moreUsd: 4 });
+    const after = await store.getTask(task.id);
+
+    // $4 asked + $1.15 to clear the overspend, on top of the $4 already there.
+    const cap = 8 + after!.budgetBoostMicroUsd / 1e6;
+    expect(cap).toBeGreaterThan(after!.costMicroUsd / 1e6);
+    expect(cap).toBeCloseTo(17.15, 2);
+    // The operator is told that part of the grant went to covering the hole.
+    expect(after!.feedback).toMatch(/already overspent/);
+    await svc.onModuleDestroy();
+  });
+
+  it("grants exactly what was asked when the task is within its cap", async () => {
+    const store = new StoreService();
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory(), new CredentialsService(null));
+    await svc.onModuleInit();
+    const project = await store.createProject("under", "spec", 100_000_000);
+    const task = await store.createTask(
+      store.emptyTask(project.id, {
+        title: "cheap",
+        status: TaskStatus.Failed,
+        complexity: 3,
+        costMicroUsd: 1_000_000,
+        feedback: "[fail] gate failed",
+      }),
+    );
+
+    await svc.retryTask(task.id, { moreUsd: 4 });
+    const after = await store.getTask(task.id);
+    expect(after!.budgetBoostMicroUsd).toBe(4_000_000);
+    expect(after!.feedback).not.toMatch(/already overspent/);
+    await svc.onModuleDestroy();
+  });
+});

@@ -35,4 +35,11 @@ export interface WorktreePort {
    * an adapter without a notion of branches (the simulation) just destroys.
    */
   discard?(wt: Worktree): Promise<void>;
+  /**
+   * Claim the checkout for as long as an attempt is using it, returning a release
+   * function. A second attempt of the same task — after a crash or a hard kill left the
+   * first orphaned — must take a fresh path rather than delete a directory an agent is
+   * still writing into. Optional: the simulation has nothing to protect.
+   */
+  hold?(wt: Worktree): () => void;
 }

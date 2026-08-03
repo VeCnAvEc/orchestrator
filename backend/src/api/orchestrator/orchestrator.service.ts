@@ -464,14 +464,29 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       budgets: this.config.budgets,
       defaultModel: this.config.defaultModel,
     });
-    const grant = toMicroUsd(moreUsd ?? profile.budgets.maxUsdPerTask);
+    const asked = toMicroUsd(moreUsd ?? profile.budgets.maxUsdPerTask);
+
+    // A grant that does not lift the cap ABOVE what the task has already spent cannot buy
+    // a single turn: the very next post-run check sees the same overspend and fails the
+    // task again. That happened for real — a $4 grant to a task $5.15 over its cap bought
+    // one more run, one more $3.75, and the identical failure. So the grant is topped up to
+    // clear the existing spend plus the requested headroom.
+    const tierCap = toMicroUsd(tierBudgets(asComplexity(task.complexity), profile.budgets).maxUsdPerTask);
+    const capNow = tierCap + task.budgetBoostMicroUsd;
+    const shortfall = Math.max(0, task.costMicroUsd - capNow);
+    const grant = asked + shortfall;
+
     this.inflight.delete(task.id);
     await this.store.patchTask(task.id, {
       status: TaskStatus.Planned,
       attempts: 0,
       budgetBoostMicroUsd: task.budgetBoostMicroUsd + grant,
       feedback: task.feedback
-        ? `[revived by an operator — another $${(grant / 1e6).toFixed(2)} granted]\n\n${task.feedback}`
+        ? `[revived by an operator — another $${(grant / 1e6).toFixed(2)} granted` +
+          (shortfall > 0
+            ? `, of which $${(shortfall / 1e6).toFixed(2)} only covers what it had already overspent — its cap is now $${((capNow + grant) / 1e6).toFixed(2)}`
+            : "") +
+          `]\n\n${task.feedback}`
         : null,
     });
     return [task.id];

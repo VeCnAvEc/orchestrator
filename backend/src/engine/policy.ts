@@ -53,7 +53,29 @@ export function decide(input: PolicyInput): PolicyDecision {
 
   const atCap = attempts >= budgets.maxAttempts;
 
-  // 1. Hard budget stops — these override everything (cost is non-negotiable).
+  // 1. Bank a verified result, whatever it cost.
+  //
+  // The agent finished and every gate stage passed: the work exists and is correct. The
+  // money that bought it is ALREADY SPENT by the time this runs, so refusing to merge
+  // saves nothing — it throws the result away and guarantees paying for the same work
+  // again. This used to sit below the cap checks, and on one run it discarded four
+  // green results worth $24.10, stalling the project behind a task that had in fact
+  // succeeded three times.
+  //
+  // The caps below still do their job: they stop the NEXT attempt, and they stop a task
+  // that has not produced anything acceptable.
+  if (outcome === "ok" && gatePassed === true) {
+    const over = taskSpentUsd >= budgets.maxUsdPerTask;
+    return {
+      action: "merge",
+      reason: over
+        ? `gate passed (over the task cap at $${taskSpentUsd.toFixed(4)} ≥ $${budgets.maxUsdPerTask}, but the work is done — merging it costs nothing)`
+        : "gate passed",
+      delayMs: 0,
+    };
+  }
+
+  // 2. Hard budget stops — no further work is bought for this task.
   if (taskSpentUsd >= budgets.maxUsdPerTask) {
     return {
       action: "fail",
@@ -71,17 +93,13 @@ export function decide(input: PolicyInput): PolicyDecision {
     };
   }
 
-  // 2. Fatal provider/auth error — never retry blindly; a human should look.
+  // 3. Fatal provider/auth error — never retry blindly; a human should look.
   if (outcome === "fatal") {
     return { action: "escalate", reason: "fatal run outcome (auth/invalid/denied)", delayMs: 0 };
   }
 
-  // 3. Clean success → the gate is the arbiter.
+  // 4. The agent finished but the gate is red (or never ran).
   if (outcome === "ok") {
-    if (gatePassed === true) {
-      return { action: "merge", reason: "gate passed", delayMs: 0 };
-    }
-    // Agent finished but the gate is red (or never ran).
     const why = gatePassed === false ? "gate failed" : "no gate result";
     return atCap
       ? { action: "fail", reason: `${why}; retries exhausted (${attempts}/${budgets.maxAttempts})`, delayMs: 0 }

@@ -58,6 +58,10 @@ export interface ExecuteResult {
 export async function executeTask(input: ExecuteTaskInput): Promise<ExecuteResult> {
   const attempt = input.task.priorAttempts + 1;
   const wt = await input.ports.worktree.create(input.task.id);
+  // Mark the checkout as occupied for as long as this attempt runs, so a second attempt of
+  // the same task — after a crash or a hard kill left this one orphaned — takes a fresh
+  // path instead of deleting the directory this agent is writing into.
+  const release = input.ports.worktree.hold?.(wt) ?? (() => undefined);
 
   let telemetry: RunTelemetry;
   let gate: GateResult | null = null;
@@ -92,6 +96,9 @@ export async function executeTask(input: ExecuteTaskInput): Promise<ExecuteResul
     // nor a failure of its work, so it is read before the branch decision below.
     const humanRequest =
       decision.action === "merge" ? null : parseHumanRequest(telemetry.resultText);
+
+    // The attempt is over; stop claiming the checkout before anything moves it.
+    release();
 
     let merged = false;
     if (decision.action === "merge") {
@@ -129,7 +136,8 @@ export async function executeTask(input: ExecuteTaskInput): Promise<ExecuteResul
       feedback,
     };
   } catch (err) {
-    // Any unexpected failure: never leak a worktree.
+    // Any unexpected failure: never leak a worktree — or a claim on one.
+    release();
     await input.ports.worktree.destroy(wt).catch(() => undefined);
     throw err;
   }

@@ -7,7 +7,8 @@
  * of task-controlled data into a command line.
  */
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { rmSync, writeFileSync } from "node:fs";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -50,6 +51,64 @@ export interface Worktree {
  * Create an isolated worktree for a task, branched off `base` in `repoDir`.
  * The worktree lives in a temp dir so a destroyed task leaves the repo clean.
  */
+/**
+ * Liveness marker written inside a worktree while an attempt is using it.
+ *
+ * "Stale from a crash" and "live agent orphaned by a hard kill" are indistinguishable from
+ * the filesystem, and the difference is expensive: a daemon killed with `taskkill /F` leaves
+ * its agents running, the next instance re-enqueues their tasks, and the cleanup below
+ * deletes the directory out from under an agent that is still writing into it. That
+ * happened — the agent finished its implementation into a tree with no `.git` and could not
+ * commit a line of it.
+ *
+ * A file refreshed while the run is in flight tells the two apart: recent means occupied.
+ */
+/** Older than this and nobody is home — an in-flight run refreshes far more often. */
+const HEARTBEAT_STALE_MS = 3 * 60_000;
+
+/**
+ * The marker sits BESIDE the checkout, never inside it: agents commit with `git add -A`,
+ * and a file in the worktree root would end up in the project's history.
+ */
+const heartbeatFile = (worktreePath: string): string => `${worktreePath}.run`;
+
+/** Start (and keep) the heartbeat for a worktree; returns a stop function. */
+export function holdWorktree(worktreePath: string, intervalMs = 30_000): () => void {
+  const file = heartbeatFile(worktreePath);
+  const beat = () => {
+    // Synchronous, and deliberately so: the claim has to exist the moment this returns.
+    // An awaited write leaves a window in which another attempt sees the path as free and
+    // deletes it — which is the entire failure this mechanism exists to prevent.
+    try {
+      writeFileSync(file, `${process.pid} ${Date.now()}\n`, "utf8");
+    } catch {
+      /* a claim we cannot write is a claim we do not make */
+    }
+  };
+  beat();
+  const timer = setInterval(beat, intervalMs);
+  timer.unref?.();
+  return () => {
+    clearInterval(timer);
+    try {
+      rmSync(file, { force: true });
+    } catch {
+      /* already gone */
+    }
+  };
+}
+
+/** True when a worktree path shows signs of a run that is still going. */
+export async function worktreeIsLive(worktreePath: string): Promise<boolean> {
+  try {
+    const raw = await readFile(heartbeatFile(worktreePath), "utf8");
+    const at = Number(raw.trim().split(/\s+/)[1]);
+    return Number.isFinite(at) && Date.now() - at < HEARTBEAT_STALE_MS;
+  } catch {
+    return false; // no marker, or unreadable → treat as free
+  }
+}
+
 export async function createWorktree(
   repoDir: string,
   taskId: string,
@@ -66,6 +125,9 @@ export async function createWorktree(
   // crash-safe on its own (Windows can leave the boot cleanup unable to remove a locked dir).
   for (const p of await listWorktrees(repoDir).catch(() => [] as string[])) {
     if (p.endsWith(`/${taskId}`) || p.endsWith(`\\${taskId}`)) {
+      // Somebody is still working in there (see HEARTBEAT): leave it alone and take a
+      // fresh path below. Deleting it would destroy a running agent's work.
+      if (await worktreeIsLive(p)) continue;
       await git(["worktree", "remove", "--force", p], repoDir);
       await rm(p, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -87,15 +149,43 @@ export async function createWorktree(
   // — a locked directory on Windows, most likely — falls back to a temp dir, so the
   // optimization can never cost us the attempt.
   const stable = join(tmpdir(), "bos-wt", taskId);
-  await rm(stable, { recursive: true, force: true }).catch(() => undefined);
+  // Never wipe a path a live run is using — take the fallback path instead.
+  const occupied = await worktreeIsLive(stable);
+  if (!occupied) await rm(stable, { recursive: true, force: true }).catch(() => undefined);
   await mkdir(join(tmpdir(), "bos-wt"), { recursive: true }).catch(() => undefined);
-  const stableAdd = await git(add(stable), repoDir);
-  if (stableAdd.code === 0) return { taskId, branch, path: stable, base, resumed };
+  if (!occupied) {
+    const stableAdd = await git(add(stable), repoDir);
+    if (stableAdd.code === 0) return { taskId, branch, path: stable, base, resumed };
+  }
 
   const parent = await mkdtemp(join(tmpdir(), "bos-wt-"));
   const path = join(parent, taskId);
   await gitOrThrow(add(path), repoDir);
   return { taskId, branch, path, base, resumed };
+}
+
+/**
+ * Force the repo's working tree to match its index, and report how many paths were missing.
+ *
+ * The tree can be left emptied while HEAD and the index are perfectly fine — after one real
+ * run, 105 tracked files (the whole of `apps/`) were gone from disk. The reflog showed a
+ * `reset` in the main repo that nothing in this codebase issues, so an agent did it from
+ * inside a worktree; the exact command is still unidentified. Rather than guess, every
+ * repo-mutating cycle converges the tree back to HEAD and says how much it had to put back,
+ * so the next occurrence is visible instead of silent.
+ *
+ * It matters beyond cosmetics: `ensureRepoDeps` installs from the main repo's `package.json`,
+ * and an operator opening the project sees an empty folder and assumes the work was lost.
+ */
+export async function restoreWorkingTree(repoDir: string): Promise<number> {
+  const status = await git(["status", "--porcelain"], repoDir);
+  if (status.code !== 0) return 0;
+  const missing = status.stdout
+    .split(/\r?\n/)
+    .filter((l) => /^.?D /.test(l.trim()) || l.startsWith(" D") || l.startsWith("D "));
+  if (!missing.length) return 0;
+  await git(["checkout", "--", "."], repoDir);
+  return missing.length;
 }
 
 /** Merge a passing worktree branch back into base (no-ff, so history shows the task). */

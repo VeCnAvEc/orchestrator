@@ -1,3 +1,4 @@
+import { Logger } from "@nestjs/common";
 import { join } from "node:path";
 import { runAgent } from "../../driver/claude-driver";
 import { StreamEvent } from "../../driver/types";
@@ -5,7 +6,9 @@ import {
   createWorktree,
   destroyWorktree,
   discardWorktree,
+  holdWorktree,
   mergeWorktree,
+  restoreWorkingTree,
   Worktree,
 } from "../../driver/worktree";
 import { withRepoLock } from "../../driver/repo-lock";
@@ -152,12 +155,30 @@ export class RealGate implements GatePort {
  * `.git/index.lock` and fail a task that was actually green.
  */
 export class RealWorktree implements WorktreePort {
+  private readonly log = new Logger(RealWorktree.name);
+
   constructor(
     private readonly repoDir: string,
     private readonly base = "main",
   ) {}
+
+  /**
+   * Converge the shared repo's working tree back onto its index, and say so when it had
+   * drifted. Runs after every repo-mutating step, because the tree has been found emptied
+   * of every tracked file while HEAD and the index were fine (see `restoreWorkingTree`).
+   */
+  private async heal(after: string): Promise<void> {
+    const restored = await restoreWorkingTree(this.repoDir).catch(() => 0);
+    if (restored > 0) {
+      this.log.warn(`working tree had ${restored} tracked file(s) missing after ${after} — restored from HEAD`);
+    }
+  }
+
   create(taskId: string): Promise<Worktree> {
     return withRepoLock(this.repoDir, async () => {
+      // A stale empty tree here means `ensureRepoDeps` installs against a missing
+      // package.json, so heal before provisioning rather than after.
+      await this.heal("worktree create");
       const wt = await createWorktree(this.repoDir, taskId, this.base);
       // Share the project's node_modules into the worktree so the agent builds against
       // installed deps instead of burning its turn budget on `npm install`.
@@ -166,14 +187,27 @@ export class RealWorktree implements WorktreePort {
     });
   }
   merge(wt: Worktree): Promise<void> {
-    return withRepoLock(this.repoDir, () => mergeWorktree(this.repoDir, wt));
+    return withRepoLock(this.repoDir, async () => {
+      await mergeWorktree(this.repoDir, wt);
+      await this.heal("merge");
+    });
   }
   destroy(wt: Worktree): Promise<void> {
-    return withRepoLock(this.repoDir, () => destroyWorktree(this.repoDir, wt));
+    return withRepoLock(this.repoDir, async () => {
+      await destroyWorktree(this.repoDir, wt);
+      await this.heal("worktree destroy");
+    });
   }
   /** Keep the branch: the attempt was cut off, not rejected. */
   discard(wt: Worktree): Promise<void> {
-    return withRepoLock(this.repoDir, () => discardWorktree(this.repoDir, wt));
+    return withRepoLock(this.repoDir, async () => {
+      await discardWorktree(this.repoDir, wt);
+      await this.heal("worktree discard");
+    });
+  }
+  /** Mark the checkout as in use while this attempt runs (see `holdWorktree`). */
+  hold(wt: Worktree): () => void {
+    return holdWorktree(wt.path);
   }
 }
 
