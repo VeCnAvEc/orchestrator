@@ -248,3 +248,100 @@ Six tasks alive, one running. The run stalls at roughly **23 of 62**, not the 26
 at 01:20 — the EVM adapter falling out took its three dependents with it. Spend will land
 near **$110**, comfortably under the $140 threshold, so the pause will probably never fire:
 the run will simply run out of reachable work.
+
+---
+
+# MORNING REPORT
+
+The run ended on its own at **02:02**: `status=done`, **21 of 62 tasks merged**, 41 failed,
+**$116.79** spent of $160. The $140 pause never fired — the run ran out of reachable work
+first, exactly as predicted at 01:42.
+
+## The headline
+
+**Three tasks failed. Every one of them had passed the gate.**
+
+| task | attempts | the attempt that passed | total spent | why it failed |
+|---|---|---|---|---|
+| EVM chain adapter (viem) | 3 | $7.38, then $3.75 — **both green** | $16.90 | cap $8, then $12 |
+| apps/api (NestJS scaffold) | 2 | $6.32 — **green**, 27 files, +7 646 | $14.38 | cap $12 |
+| arb-cli NDJSON binary | 2 | $6.65 — **green** | $10.55 | cap $8 |
+
+**$24.10 of work the gate had already approved was thrown away**, and $41.83 went to these
+three tasks in total. All 38 other failures are casualties of those three.
+
+This is backlog **#17**: `decide()` checks the money cap above the gate verdict, so a
+finished, verified attempt is failed and never merged. By the time that check runs the money
+is already spent — refusing to merge saves nothing and guarantees paying again. It is the
+single most expensive defect on the list and the smallest to fix.
+
+## The numbers
+
+| | |
+|---|---|
+| Merged | 21 of 62 |
+| Spent | $116.79 (of $160) |
+| Cost per merged task | $3.57 |
+| **Spent without producing a merge** | **$76.52 — 66% of everything** |
+| Runs | 55 · 21 success · 32 failed · 7 cut off at a limit |
+| Gate pass rate | 58% (25 of 43) |
+| Gate rejections | typecheck ×10, lint ×3, rustfmt ×2, committed ×2, cargo typecheck ×1 |
+| Models | sonnet $119.75 / 38 runs · haiku $6.64 / 17 runs |
+| Roles | backend $114.10 / 51 runs · frontend $12.28 / 4 |
+| Tokens | 235.2M in · 2.0M out |
+| Wall clock | 5.6h elapsed · 8.2h inside agents (concurrency 2) |
+
+That $76.52 "without a merge" is the number to argue about. Roughly a third of it is #17
+throwing away green work; the rest is honest retry cost against a 58% gate pass rate.
+
+## What was actually built and pushed
+
+On `main` of `github.com/VeCnAvEc/Cross-Venue-Arbitrage-Desk`, 44 commits:
+
+- `apps/web` — 66 files: the console shell, design tokens, router, API layer, WS provider,
+  component kit.
+- `packages/adapters` — 23 files: the `ChainAdapter`/`VenueAdapter` ports, registry, fakes,
+  the conformance suite, Binance Spot Testnet, OKX demo, Solana Devnet, Polkadot Westend.
+- `packages/contracts` — 12 files: the zod schemas for the engine protocol.
+- `crates/arb-core`, `arb-math`, `arb-engine`, `arb-cli` — 22 files: money types, AMM and
+  order-book math, risk checks, the beginnings of the CLI.
+- `apps/api` — 4 files only. **This is the hole**: the NestJS scaffold never merged.
+
+## Recoverable work — 23 `rescue/*` tags
+
+Everything discarded survives as unreferenced commits, tagged so `git gc` cannot prune them.
+The ones that matter:
+
+| tag | what it holds |
+|---|---|
+| `rescue/a71f49ca` | **NestJS API scaffold** — 27 files, +7 646/−1 394 |
+| `rescue/evm-chain-adapter` (`f0fdb0b`) | **EVM ChainAdapter (viem)** — 8 files, +1 024 |
+| `rescue/99f0d633`, `rescue/e0930b02` | arb-cli NDJSON binary |
+| `rescue/9f49d162`, `rescue/26660e9c` | arb-engine opportunity detection |
+| `rescue/bed2ba96` | arb-engine execution plan construction |
+| `rescue/d0d3eb18`, `rescue/f3acc966`, … | arb-math cost model (several attempts) |
+
+Not all 23 are salvage — a branch destroyed after a red gate is correct behaviour. Inspect
+with `git diff main...<tag>` before merging anything. The tags are local; they were not
+pushed.
+
+## What I would do, in order
+
+1. **Fix #17.** Move the cap checks below the `gate passed ⇒ merge` branch, and add the test
+   (green gate + over cap ⇒ merge). Small, and it is what stalled this run.
+2. **Fix the revive path**, same item: a `+$4` grant to a task already over its cap cannot
+   help by construction. Raise the cap above what the task has spent, or refuse and say why.
+3. **Merge `rescue/a71f49ca` by hand.** It unblocks 35 tasks without buying the NestJS
+   scaffold a fourth time. Check it against `main` first — `main` has moved since.
+4. **Then** decide the budget. At $3.57 per merged task the remaining 41 need roughly $150.
+5. Also open, from earlier: **#16** (a hard-killed daemon leaves agents whose worktree the
+   next attempt deletes — the reason the API scaffold was written three times) and **#15**
+   (`writeScope` declared and enforced nowhere).
+
+## Two smaller things worth noting
+
+- The feedback on every budget-stopped task says **"the work is kept, not thrown away"** and
+  `supervisor.ts` intends exactly that, but all three branches were gone. A handover report
+  promising a branch that does not exist is its own bug.
+- `typecheck` was the most common gate rejection (10 of 18). Worth a look at whether the
+  agents are being told enough about the repo's TS config before they write.
