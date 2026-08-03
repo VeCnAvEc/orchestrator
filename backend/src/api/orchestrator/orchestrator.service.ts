@@ -1393,7 +1393,7 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
  * moment they can be known cheaply: just before the branch is merged. Those paths are
  * evidence — they become memory facts ("src/x.js was implemented by task Y").
  */
-class RecordingWorktree implements WorktreePort {
+export class RecordingWorktree implements WorktreePort {
   changedFiles: string[] = [];
   constructor(
     private readonly inner: WorktreePort,
@@ -1409,6 +1409,20 @@ class RecordingWorktree implements WorktreePort {
   }
   destroy(wt: Worktree): Promise<void> {
     return this.inner.destroy(wt);
+  }
+  /**
+   * Forwarded, and it matters more than it looks. The supervisor keeps a branch with
+   * `if (preserve && ports.worktree.discard)` — an undefined method silently means
+   * `destroy`, which deletes the branch. This decorator used to implement only three of
+   * the four, so every "the work is kept, not thrown away" handover was a lie: the report
+   * pointed at a branch the same call had just deleted. Anything added to WorktreePort
+   * has to be forwarded here.
+   */
+  discard(wt: Worktree): Promise<void> {
+    return this.inner.discard ? this.inner.discard(wt) : this.inner.destroy(wt);
+  }
+  hold(wt: Worktree): () => void {
+    return this.inner.hold?.(wt) ?? (() => undefined);
   }
 }
 

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ClaudeAgent, RealGate, RealWorktree, planWithAgent } from "../src/api/orchestrator/claude-runner";
+import { RecordingWorktree } from "../src/api/orchestrator/orchestrator.service";
 import {
   branchSummary,
   depsKey,
@@ -478,5 +479,47 @@ describe("worktree dependency sharing", () => {
     );
     const after = await depsKey(repoDir);
     expect(after).not.toBe(before);
+  });
+});
+
+/**
+ * The decorator the orchestrator actually wraps the real worktree in must forward the whole
+ * port. It once implemented only create/merge/destroy, and because the supervisor keeps a
+ * branch with `if (preserve && ports.worktree.discard)`, the missing method silently meant
+ * "destroy" — so every "the work is kept, not thrown away" handover pointed at a branch the
+ * same call had just deleted, and the heartbeat that protects a live checkout was never
+ * written. A port method that exists on the inner adapter and not on the wrapper is a
+ * silent behaviour change, which is why this is pinned.
+ */
+describe("the worktree decorator forwards the whole port", () => {
+  it("implements every method the real adapter does", () => {
+    const real = new RealWorktree("/tmp/nowhere", "main");
+    const wrapped = new RecordingWorktree(real, "/tmp/nowhere");
+    for (const method of ["create", "merge", "destroy", "discard", "hold"] as const) {
+      expect(typeof (real as unknown as Record<string, unknown>)[method], `RealWorktree.${method}`).toBe(
+        "function",
+      );
+      expect(
+        typeof (wrapped as unknown as Record<string, unknown>)[method],
+        `RecordingWorktree.${method} — an unforwarded method silently changes behaviour`,
+      ).toBe("function");
+    }
+  });
+
+  it("keeps the branch when the inner adapter can, instead of falling through to destroy", async () => {
+    const repoDir = await ensureProjectRepo(workspace, "p11", "Proj", "spec");
+    const wrapped = new RecordingWorktree(new RealWorktree(repoDir, "main"), repoDir);
+    const wt = await wrapped.create("task-preserve");
+    await writeFile(join(wt.path, "kept.txt"), "work\n");
+    await git(["add", "-A"], wt.path);
+    await git(["commit", "-m", "wip: worth keeping"], wt.path);
+
+    await wrapped.discard(wt);
+
+    // The checkout is gone, the branch and its commit are not.
+    const branches = await git(["branch", "--list", "task/task-preserve"], repoDir);
+    expect(branches.stdout.trim()).not.toBe("");
+    const log = await git(["log", "--oneline", "task/task-preserve"], repoDir);
+    expect(log.stdout).toContain("wip: worth keeping");
   });
 });
