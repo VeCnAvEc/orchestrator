@@ -374,3 +374,34 @@ turns inside a loaded context instead of an entire discarded run.
 
 Two `retryable` runs (provider 429s) cost $0.00 and retried cleanly — worth noting that this
 path works as designed.
+
+## 02:50 — the run will stop about ten tasks short, and that is a decision for the morning
+
+39/62 merged, **$219.69 of $300**. One root failure (`Funds: balances, deposit QR…`, T4,
+$21.19) which the cap stopped **correctly** — its gate was red at `test`, which is exactly
+what a money cap is for. It blocked one task; both were revived, and the revive now tops the
+cap up over what was already spent ($25.19 against $21.19).
+
+**Projection:** 23 tasks left at the observed $5.72 each ≈ **$131 more, ~$351 total**. The
+$292 pause therefore fires with roughly **10 tasks still to do**.
+
+Cost per task drifted up from $4.33 because what remains is the expensive half: the console
+screens, the two design passes, the admin panel and the e2e suites — T4 work, where a single
+attempt runs $15–21.
+
+**I am not raising the budget again.** $160 → $300 was already my call, taken to make
+completion possible at all; going to $360 on my own would put the total at 2.3× what was
+originally approved, without anyone awake to weigh it. The run will spend the $300 that is
+approved and pause itself, which is a clean and reversible place to stop.
+
+**The morning decision, with numbers:**
+
+1. **Add ~$60** (to $360) and press Resume — finishes the plan on current evidence.
+2. **Cut §12, the admin panel** — roughly 10 tasks, and the obvious candidate: it is
+   internal tooling, not the product. That alone would bring the plan inside $300.
+3. **Stop at ~52/62** — engine, adapters, API, auth, ledger, billing and most of the console
+   done; admin panel and polish left for later.
+
+My recommendation is 2 then 1: cut the admin panel first, and only add money if what remains
+still does not fit. The engine and the console are the product; the admin panel can be built
+any time, or never.
