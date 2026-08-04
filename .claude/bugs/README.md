@@ -41,6 +41,7 @@ would have to be decided first.
 | [06](06-working-tree-emptied.md) | The project's working tree ends up emptied | mitigated — cause unknown |
 | [07](07-test-stage-now-dominates-rejections.md) | `test` went from never failing to joint-largest | open |
 | [08](08-orphaned-run-rows-never-closed.md) | Recovery reconciles tasks and forgets their runs | open |
+| [09](09-cheap-attempts-never-trip-the-money-cap.md) | A mis-tiered task burns all six attempts, cheaply | open |
 
 Older items that predate this folder live in [`../NEXT-PHASE.md`](../NEXT-PHASE.md) — notably
 **#15**, `writeScope` declared in the manifest and enforced nowhere, which is still open.
