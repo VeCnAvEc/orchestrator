@@ -274,6 +274,44 @@ describe("stop / resume", () => {
     expect(project.doneCount).toBeGreaterThan(doneWhileStopped);
   }, 60_000);
 
+  /**
+   * `maxAttempts` answers "has this task failed N times on its own merits?". An operator
+   * stopping the project is not evidence about the work — and charging it an attempt cost a
+   * real task one of its last two chances for being in flight when someone hit stop.
+   */
+  it("does not consume an attempt from a task it interrupts", async () => {
+    const { store, svc } = await boot(testConfig({ simDelayMs: 300, agentConcurrency: 1 }));
+    const { projectId } = await svc.intake("CRM", "spec", 25);
+
+    // Aim at the provider-flaky task: its first attempt ends in `retry`, which is the only
+    // decision the stop branch can intercept. Stopping a task that is about to merge proves
+    // nothing — the merge path is entitled to count its attempt.
+    let victim: TaskView | undefined;
+    for (let i = 0; i < 400; i++) {
+      victim = (await store.listTasks(projectId)).find(
+        (t) => t.title === "Contacts CRUD API" && t.status === TaskStatus.Running,
+      );
+      if (victim) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    expect(victim, "the provider-flaky task never started").toBeDefined();
+
+    await svc.stop(projectId);
+    for (let i = 0; i < 200; i++) {
+      const t = (await store.listTasks(projectId)).find((x) => x.id === victim!.id)!;
+      if (/\[stopped\]/.test(t.feedback ?? "")) break;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    const parked = (await store.listTasks(projectId)).find((t) => t.id === victim!.id)!;
+    await svc.onModuleDestroy();
+
+    expect(parked.feedback).toMatch(/\[stopped\]/);
+    // Parked, not judged: the interrupted attempt is given back.
+    expect(parked.attempts).toBe(0);
+    // The money it really spent is still on the record.
+    expect((await store.listRuns(victim!.id)).length).toBeGreaterThan(0);
+  }, 30_000);
+
   it("resuming a finished project does nothing", async () => {
     const { store, svc } = await boot();
     const { projectId } = await svc.intake("CRM", "spec", 25);

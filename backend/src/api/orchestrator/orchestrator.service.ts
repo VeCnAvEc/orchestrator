@@ -809,10 +809,16 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     if (res.decision.action === "retry" && !spend.exhausted) {
       if (await this.isStopped(project.id)) {
         // Killed by an operator: park the task, keep the telemetry and the branch.
+        // Do NOT consume the attempt. `maxAttempts` is a judgement on the work — "this task
+        // has now failed N times on its own merits" — and an operator stopping the project
+        // says nothing about the work. Charging it cost a task on attempt 5 of 6 one of its
+        // last two chances for the crime of being in flight when someone hit stop, on a run
+        // that recorded 0 turns. The run row keeps the cost and the branch is kept, so the
+        // next attempt resumes on top of whatever was committed.
         this.inflight.delete(taskId);
         await this.store.patchTask(taskId, {
           status: TaskStatus.Planned,
-          attempts: attempt,
+          attempts: Math.max(0, attempt - 1),
           feedback: `[stopped] the project was stopped mid-run.\n\n${res.feedback}`,
           ...totals,
         });
