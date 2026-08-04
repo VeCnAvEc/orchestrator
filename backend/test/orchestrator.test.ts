@@ -586,3 +586,73 @@ describe("reviving a task that is already over its cap", () => {
     await svc.onModuleDestroy();
   });
 });
+
+/**
+ * A run that burned every turn it was given and still did not finish is evidence the task
+ * does not fit its tier — and that evidence exists on the FIRST such attempt, not at the end.
+ *
+ * The pre-existing escalation only fires on the final failure and only when the branch gained
+ * commits. Two real tasks slipped through it identically: cut off at the turn ceiling twice,
+ * then three near-miss gates, then failed on the attempt count with nothing merged. A task
+ * that cannot finish its first pass may legitimately have no commits yet, which is exactly
+ * what the commit-based rule cannot see.
+ */
+describe("a task cut off at the turn ceiling is given a bigger tier", () => {
+  it("raises the complexity on the retry, and says why", async () => {
+    const store = new StoreService();
+    const project = await store.createProject("ceiling", "spec", 100_000_000);
+    await store.patchProject(project.id, { status: ProjectStatus.Running });
+    // "max-turns" is the scripted cut-off in the simulated agent.
+    const task = await store.createTask(
+      store.emptyTask(project.id, { title: "turn-capped", complexity: 2, status: TaskStatus.Planned }),
+    );
+
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory(), new CredentialsService(null));
+    await svc.onModuleInit();
+    await svc.execOneAttempt(task.id);
+    await svc.onModuleDestroy();
+
+    const after = await store.getTask(task.id);
+    // At least one bump. The dispatcher may have taken another attempt alongside the direct
+    // call, and how many is not what this pins down — that a ceiling cut-off raises the tier
+    // at all, on the retry rather than at the end, is.
+    expect(after!.complexity).toBeGreaterThan(2);
+    expect(after?.feedback).toMatch(/\[escalated\] ran out of turns/);
+  });
+
+  it("leaves the tier alone when the gate simply rejected the work", async () => {
+    const store = new StoreService();
+    const project = await store.createProject("red", "spec", 100_000_000);
+    await store.patchProject(project.id, { status: ProjectStatus.Running });
+    // "Deals board" is the scripted red-gate-then-green task: attempt 1 fails the gate.
+    const task = await store.createTask(
+      store.emptyTask(project.id, { title: "Deals board", complexity: 2, status: TaskStatus.Planned }),
+    );
+
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory(), new CredentialsService(null));
+    await svc.onModuleInit();
+    await svc.execOneAttempt(task.id);
+    await svc.onModuleDestroy();
+
+    const after = await store.getTask(task.id);
+    // A red gate is a judgement on the work, not evidence of a wrong tier.
+    expect(after?.complexity).toBe(2);
+    expect(after?.feedback ?? "").not.toMatch(/escalated/);
+  });
+
+  it("does not escalate past the top tier", async () => {
+    const store = new StoreService();
+    const project = await store.createProject("top", "spec", 100_000_000);
+    await store.patchProject(project.id, { status: ProjectStatus.Running });
+    const task = await store.createTask(
+      store.emptyTask(project.id, { title: "turn-capped", complexity: 6, status: TaskStatus.Planned }),
+    );
+
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory(), new CredentialsService(null));
+    await svc.onModuleInit();
+    await svc.execOneAttempt(task.id);
+    await svc.onModuleDestroy();
+
+    expect((await store.getTask(task.id))?.complexity).toBe(6);
+  });
+});

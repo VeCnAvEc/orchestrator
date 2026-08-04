@@ -1,6 +1,6 @@
 # 09. A task on a low tier burns all six attempts and the money cap never notices
 
-**Status:** open — cause established, mitigated per-task by raising the tier
+**Status:** fixed — escalation now fires on the retry, not only at the end
 **Found:** 2026-08-05, `Auth pages and session handling` failed after 6 attempts
 **Cost:** $5.92 across six attempts, nothing merged, one dependent blocked
 
@@ -46,16 +46,45 @@ almost-good attempts until the count runs out.
 Raised the task to T4 (240 turns, $12) and retried it — attempts reset, its dependent revived
 with it. That is a per-task operator action, not a fix.
 
-## Candidate fixes, none applied
+## Confirmed a second time, on another task
 
-1. **Auto-escalate on turn-cap cut-offs.** The escalation path already exists
-   (`nextTier` in `complexity.ts`) but only fires when the branch gained commits between
-   attempts. A run cut off at the *turn ceiling* twice is itself evidence of mis-tiering,
-   commits or not. This is the narrowest change and probably the right one.
-2. **Do not destroy the branch when the attempt cap trips on a red gate that is shrinking.**
+`Journal + trade-timeline query endpoints`, T2/haiku, while this entry was being written:
+
+```
+att1  incomplete  101t  $1.31   no gate     ← ceiling
+att2  incomplete  101t  $1.32   no gate     ← ceiling
+att3  ok           69t  $1.25   red at test
+att4  ok           78t  $0.88   red at test
+att5  ok           69t  $0.97   red at test
+```
+
+Identical shape. Two independent instances is enough to fix the cause rather than keep
+raising tiers by hand.
+
+## The fix
+
+Escalate on the **retry**, not at the end. A run whose outcome is `incomplete` and whose
+`terminal_reason` is `max_turns` — with the turn count as a fallback for a stream truncated
+before it could say so — raises the task one tier before it is requeued, and says so:
+
+> `[escalated] ran out of turns (101/100) without finishing — raised to complexity 3 for
+> more room.`
+
+Deliberately **not** conditioned on new commits, unlike the pre-existing rule beneath it: a
+task that cannot finish its first pass may legitimately have none yet, which is exactly the
+case that rule cannot see. A red gate still does not escalate — that is a judgement on the
+work, not evidence of a wrong tier — and nothing escalates past T6.
+
+The simulation had no way to model a turn-ceiling cut-off, so a `turn-capped` behaviour was
+added to it. The escalation was untestable without one, which is a small finding in itself:
+the demo could not represent a failure mode the real runner produces routinely.
+
+## Fixes considered and not taken
+
+1. **Do not destroy the branch when the attempt cap trips on a red gate that is shrinking.**
    Harder — "shrinking" needs a definition, and preserving branches from genuinely wrong work
    is how you get garbage merged.
-3. **Let the planner see tier outcomes.** Long feedback loop, no immediate value.
+2. **Let the planner see tier outcomes.** Long feedback loop, no immediate value.
 
 Related: three of the six failures were at `test`, consistent with the open hypothesis in
 [07](07-test-stage-now-dominates-rejections.md).

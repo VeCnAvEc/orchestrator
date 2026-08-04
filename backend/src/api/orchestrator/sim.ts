@@ -16,7 +16,12 @@ import { AgentRole } from "../../entities/enums";
  * security finding that fails after the cap.
  */
 
-export type Behavior = "normal" | "provider-flaky" | "gate-flaky" | "hard-fail";
+/**
+ * `turn-capped` models a run that burns every turn it was given and still does not finish.
+ * The simulation had no way to represent that, which is why the escalation now watching for
+ * it could not be tested — a real failure mode the demo was blind to.
+ */
+export type Behavior = "normal" | "provider-flaky" | "gate-flaky" | "hard-fail" | "turn-capped";
 
 function hash(s: string): number {
   let h = 2166136261;
@@ -48,7 +53,8 @@ function telemetry(outcome: Outcome, key: string, attempt: number, resultText: s
     costUsd: u.costMicroUsd / 1_000_000,
     usage: { ...EMPTY_USAGE, inputTokens: u.tokensIn, outputTokens: u.tokensOut },
     modelUsage: [],
-    numTurns: 2 + (hash(key) % 12),
+    // A run stopped at the ceiling used every turn it had; anything else used a handful.
+    numTurns: outcome === "incomplete" ? 999 : 2 + (hash(key) % 12),
     durationMs: 1500 + (hash(`${key}${attempt}`) % 6000),
     rateLimited: outcome === "retryable",
     permissionDenials: [],
@@ -64,6 +70,15 @@ export class SimAgent implements AgentPort {
   ) {}
 
   async run(_input: AgentRunInput): Promise<RunResult> {
+    // Cut off at the turn ceiling: the agent never reaches a verdict the gate can read.
+    if (this.behavior === "turn-capped") {
+      const t = telemetry("incomplete", this.key, this.attempt, "hit max turns");
+      return {
+        telemetry: { ...t, terminalReason: "max_turns" },
+        exitCode: 0,
+        notes: ["simulated max_turns"],
+      };
+    }
     // A provider-flaky task hits a 429 on its first attempt, then succeeds.
     if (this.behavior === "provider-flaky" && this.attempt === 1) {
       return {

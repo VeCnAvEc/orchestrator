@@ -818,10 +818,33 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
         });
         return {};
       }
+      // A run that burned every turn it was given and still did not finish is evidence the
+      // task does not fit its tier — and unlike the escalation below, that evidence is
+      // available NOW, on the retry, not at the end. Waiting cost two tasks five attempts
+      // each: both were cut off at the ceiling twice, then ground through three near-miss
+      // gates and failed on the attempt count. Deliberately not conditioned on new commits:
+      // a task that cannot even finish its first pass may legitimately have none yet, which
+      // is exactly the case the commit-based rule below cannot see.
+      // `terminal_reason` is the CLI saying so itself; the turn count is the fallback for a
+      // stream that was truncated before it could.
+      const hitTurnCeiling =
+        res.telemetry.outcome === "incomplete" &&
+        (res.telemetry.terminalReason === "max_turns" || res.telemetry.numTurns >= budgets.maxTurns);
+      const canEscalate = hitTurnCeiling && asComplexity(task.complexity) < 6;
+      const bumped = canEscalate ? nextTier(asComplexity(task.complexity)) : null;
+      if (bumped) {
+        this.log.log(
+          `task ${taskId}: cut off at the turn ceiling (${res.telemetry.numTurns}/${budgets.maxTurns}) — raising to complexity ${bumped}`,
+        );
+      }
+
       await this.store.patchTask(taskId, {
         status: TaskStatus.Queued,
         attempts: attempt,
-        feedback: res.feedback,
+        ...(bumped ? { complexity: bumped } : {}),
+        feedback: bumped
+          ? `[escalated] ran out of turns (${res.telemetry.numTurns}/${budgets.maxTurns}) without finishing — raised to complexity ${bumped} for more room.\n\n${res.feedback}`
+          : res.feedback,
         ...totals,
       });
       const delay = this.config.runner === "claude"
@@ -1605,7 +1628,14 @@ function resultPreview(content: unknown): string {
  * survives a restart (the demo's scripted 429 / gate failure / security block stay put
  * even when the state comes back from Postgres).
  */
+/** Behaviours a task can ask for by name, so the simulation can model a path the demo plan
+ *  happens not to contain (a turn-ceiling cut-off, for one). Only meaningful under
+ *  RUNNER=sim, where the whole agent is a fake anyway. */
+const SIM_BEHAVIOURS: Behavior[] = ["normal", "provider-flaky", "gate-flaky", "hard-fail", "turn-capped"];
+
 function simProfile(task: TaskView): { behavior: Behavior; key: string } {
   const match = buildDemoPlan().find((p) => p.title === task.title);
-  return { behavior: match?.behavior ?? "normal", key: match?.key ?? (task.title || task.id) };
+  if (match) return { behavior: match.behavior, key: match.key };
+  const named = SIM_BEHAVIOURS.find((b) => b === task.title);
+  return { behavior: named ?? "normal", key: task.title || task.id };
 }
