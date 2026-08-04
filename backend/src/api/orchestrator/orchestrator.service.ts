@@ -830,8 +830,10 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       const hitTurnCeiling =
         res.telemetry.outcome === "incomplete" &&
         (res.telemetry.terminalReason === "max_turns" || res.telemetry.numTurns >= budgets.maxTurns);
-      const canEscalate = hitTurnCeiling && asComplexity(task.complexity) < 6;
-      const bumped = canEscalate ? nextTier(asComplexity(task.complexity)) : null;
+      // Read the tier fresh: an operator may have raised it while this attempt was running,
+      // and a bump computed from the dispatch-time snapshot would quietly undo that.
+      const currentTier = asComplexity((await this.store.getTask(taskId))?.complexity ?? task.complexity);
+      const bumped = hitTurnCeiling && currentTier < 6 ? nextTier(currentTier) : null;
       if (bumped) {
         this.log.log(
           `task ${taskId}: cut off at the turn ceiling (${res.telemetry.numTurns}/${budgets.maxTurns}) — raising to complexity ${bumped}`,
@@ -869,7 +871,13 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
     ) {
       const commits = await this.branchCommits(project.repoDir, task.id);
       if (commits > task.progressCommits) {
-        const bumped: Complexity = nextTier(asComplexity(task.complexity));
+        // Compute from the CURRENT tier, not the one this attempt started with. An attempt
+        // runs for tens of minutes, and an operator raising the tier meanwhile (the very
+        // mitigation this system recommends for a mis-tiered task) would otherwise be
+        // silently reverted: `task` is the snapshot taken at dispatch. Observed for real —
+        // a manual raise to T4 was overwritten by a bump computed from the stale T2.
+        const current = asComplexity((await this.store.getTask(taskId))?.complexity ?? task.complexity);
+        const bumped: Complexity = nextTier(current);
         this.inflight.delete(taskId);
         await this.store.patchTask(taskId, {
           status: TaskStatus.Queued,

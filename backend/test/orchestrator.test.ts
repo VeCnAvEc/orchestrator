@@ -656,3 +656,32 @@ describe("a task cut off at the turn ceiling is given a bigger tier", () => {
     expect((await store.getTask(task.id))?.complexity).toBe(6);
   });
 });
+
+/**
+ * An attempt runs for tens of minutes. An operator raising the tier meanwhile — the exact
+ * mitigation this system recommends for a mis-tiered task — used to be silently reverted,
+ * because escalation computed the new tier from the snapshot taken at dispatch. Observed on
+ * a real run: a manual raise to T4 was overwritten by a bump computed from the stale T2.
+ */
+describe("an operator's tier change during a run is not overwritten", () => {
+  it("escalates from the current tier, not the one the attempt started with", async () => {
+    const store = new StoreService();
+    const project = await store.createProject("stale", "spec", 100_000_000);
+    await store.patchProject(project.id, { status: ProjectStatus.Running });
+    const task = await store.createTask(
+      store.emptyTask(project.id, { title: "turn-capped", complexity: 2, status: TaskStatus.Planned }),
+    );
+
+    const svc = new OrchestratorService(store, testConfig(), new NullMemory(), new CredentialsService(null));
+    await svc.onModuleInit();
+
+    // The operator raises it to T4 while the attempt is in flight.
+    const attempt = svc.execOneAttempt(task.id);
+    await store.patchTask(task.id, { complexity: 4 });
+    await attempt;
+    await svc.onModuleDestroy();
+
+    // Escalation must build on T4, never drop back toward the stale T2.
+    expect((await store.getTask(task.id))!.complexity).toBeGreaterThanOrEqual(4);
+  });
+});
