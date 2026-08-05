@@ -501,3 +501,91 @@ mine to make.
 - Backlog **#15** (`writeScope` declared and enforced nowhere) is still open and untouched.
 - 23 `rescue/*` tags still exist in the workspace repo. `rescue/a71f49ca` was merged; the
   rest are unreferenced work from night one and can be dropped once you have looked.
+
+---
+
+# Night three — 57/62, and three defects the run itself exposed
+
+Paused by the watch at **$469.54 of $475**, **57/62 done**. The four not-done tasks failed
+with `Project budget exhausted ($479.13 ≥ $475.00) — not dispatched`: two design passes, the
+Playwright e2e suite, the security audit. None of them failed on their merits — two were
+never dispatched, and the other two are cascade blocks behind those. The admin panel was
+still running when the pause landed and will settle on its own.
+
+12 project commits pushed to `origin/main` (`83fd444..6e1c3cc`).
+
+## What the run cost, by tier
+
+Measured over 57 completed tasks — this is now the number to plan with, not a guess:
+
+| tier | tasks | avg |
+|---|---|---|
+| T2 | 12 | $1.43 |
+| T3 | 28 | $7.15 |
+| T4 | 11 | $13.11 |
+| T5 | 1 | $27.38 |
+
+## Three bugs, all found by watching rather than reading
+
+**[10] Escalation reverted an operator's tier change.** A task I had raised to T4 by hand came
+back at T3, its feedback claiming it had been *raised* to 3. Not a race — a lost update from
+a stale read: the attempt holds the task object it loaded at dispatch for tens of minutes,
+and both escalation branches computed `nextTier()` from it. The sharp part is which field it
+lands on: complexity is the field an operator is most likely to change on a live task,
+precisely because a stuck task is usually stuck for tier reasons. The mitigation and the bug
+are drawn to the same moment.
+
+**[11] A stop burned an attempt on every task in flight.** Found by causing it — I stopped
+the run to deploy a fix and both running tasks came back with their counters incremented on
+runs that recorded 0 turns. One was at 4 of 6 and lost one of its last two chances to an
+operator action that said nothing about its work. `maxAttempts` is a judgement on the work; a
+stop is not evidence about it. Confirmed fixed on live data afterwards: two interrupted tasks
+came back at att0 with their spend intact.
+
+**[12] The gate threw away the failure and handed the agent the passing tail.** The one that
+matters. `Settings` failed at 6/6; its final attempt — 140 turns, $7.84 — had been given a
+gate report consisting entirely of three packages reporting 53/53, 12/12 and 3/3 tests green,
+under a verdict of `test FAIL exit=1`. Six attempts spent fixing something invisible.
+
+Cause: both truncations kept the tail. Right for one test process, exactly wrong for a
+monorepo — `npm run test --workspaces` runs every package after one fails and exits non-zero
+at the end, so the failure prints at the top and thousands of characters of passing output
+follow. The rolling buffer discarded it *while the process was still running*.
+
+Verified within the hour on a live rejection, which now reads:
+
+```
+"message": "Invalid discriminator value. Expected 'journal_entry' | 'bot_status' | ...
+ FAIL src/engine/engine-client.integration.spec.ts > EngineClientService against the real arb-cli binary
+ FAIL src/scan/scan.service.integration.test.ts > ScanService (integration): snapshot -> engine -> journal
+```
+
+That is also the first hard evidence for **07**: the failures are in *integration* specs —
+real binary, real cross-service contract — not unit tests. Which would explain why `test`
+overtook every other stage: it is the only stage whose output is dominated by successes, so
+it is the only one whose failures get buried. 07 stays open until more rejections confirm it.
+
+## What I spent that was not the project's fault
+
+Two stop/restart cycles to deploy fixes aborted in-flight attempts — roughly **$9** of the
+total. The attempts were given back; the tokens were not. Worth knowing the price of shipping
+a fix mid-run.
+
+## To finish
+
+Five tasks remain (four failed on budget, one settling). At the measured averages that is
+about **$41**: 3 × T3 ($21.45) + 1 × T4 ($13.11), plus headroom for the retry the e2e suite
+will probably need. `POST /projects/:id/retry-failed` revives all four and their cascades.
+
+I did not raise the budget. That call was yours the last two times and it stays yours.
+
+## Still open
+
+- **07** — test-stage rejections. Now has evidence for the first time; needs the next few
+  rejections read.
+- **08** — orphaned run rows on recovery. Documented, deliberately untouched.
+- **#15** — `writeScope` declared in the manifest, enforced nowhere.
+- `POST /tasks/:id/retry` silently does nothing for a task parked by a stop (revive only
+  accepts `failed`) and returns 200 either way. A papercut, not a defect; untouched mid-run.
+- The GitHub token pasted in chat is still live — revoke it.
+- Sleep timeout still at 8h: `powercfg /change standby-timeout-ac 30`.
