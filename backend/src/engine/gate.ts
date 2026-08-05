@@ -87,6 +87,94 @@ export function npmStages(): GateStage[] {
 
 const MAX_OUTPUT = 4000;
 
+/**
+ * How a stage's output is kept when it is far too big to keep all of.
+ *
+ * Keeping the tail is the obvious choice and it is wrong for a monorepo. `npm run test
+ * --workspaces` does not stop at the first failing package — it runs all of them and exits
+ * non-zero at the end — so the failure is printed early and thousands of characters of
+ * *passing* output follow it. A task was failed six times at `test` and the feedback it was
+ * handed read "Gate failed at test (exit 1)" followed by a wall of green checkmarks: the
+ * only run output that survived was three packages that passed. The agent was being asked
+ * to fix something it could not see.
+ *
+ * So three regions are kept: the head, the tail, and any line anywhere in between that looks
+ * like a failure. All three are bounded, and the whole thing is assembled only on failure —
+ * a stage that passed says all it needs to say in its tail.
+ */
+const HEAD_CHARS = 1500;
+const TAIL_CHARS = 2500;
+const MARKED_CHARS = 2500;
+
+/**
+ * Lines worth keeping from the middle. Deliberately broad: a missed failure line costs an
+ * attempt, an extra line costs a few tokens. Covers vitest/jest, tsc, eslint, npm's own
+ * workspace error block, and cargo/rustc.
+ */
+const FAILURE_LINE =
+  /(^|\s)(FAIL\b|✕|×|✗|✘|npm error|ERR!|error TS\d|error\[E\d|AssertionError|Assertion|panicked at|Expected|Received|Unhandled|Cannot find|SyntaxError|TypeError|ReferenceError|\d+ failed|failed with)/;
+
+/** Accumulates a stage's output in bounded head/marked/tail regions instead of a rolling tail. */
+class StageOutput {
+  private head = "";
+  private tail = "";
+  private marked: string[] = [];
+  private markedLen = 0;
+  private partial = "";
+  private truncated = false;
+
+  append(chunk: string): void {
+    if (this.head.length < HEAD_CHARS) this.head += chunk.slice(0, HEAD_CHARS - this.head.length);
+
+    // Scan complete lines for failure signatures before they can roll out of the tail.
+    this.partial += chunk;
+    const lines = this.partial.split(/\r?\n/);
+    this.partial = lines.pop() ?? "";
+    for (const line of lines) this.mark(line);
+
+    this.tail += chunk;
+    if (this.tail.length > TAIL_CHARS * 2) {
+      this.tail = this.tail.slice(-TAIL_CHARS * 2);
+      this.truncated = true;
+    }
+  }
+
+  /** Anything the process never terminated with a newline still counts. */
+  private flush(): void {
+    if (this.partial) {
+      this.mark(this.partial);
+      this.partial = "";
+    }
+  }
+
+  private mark(line: string): void {
+    if (this.markedLen >= MARKED_CHARS || !FAILURE_LINE.test(line)) return;
+    const trimmed = line.trim().slice(0, 300);
+    if (!trimmed) return;
+    this.marked.push(trimmed);
+    this.markedLen += trimmed.length + 1;
+  }
+
+  /**
+   * A passing stage gets its tail — nobody reads it. A failing one gets everything that might
+   * explain the failure, with the regions labelled so the agent is not left guessing whether
+   * it is looking at a contiguous log.
+   */
+  render(passed: boolean): string {
+    this.flush();
+    const tail = this.tail.slice(-TAIL_CHARS).trim();
+    if (passed) return tail.slice(-MAX_OUTPUT);
+    if (!this.truncated && this.tail.length <= TAIL_CHARS) return tail;
+
+    const parts = [`--- first ${HEAD_CHARS} chars ---`, this.head.trim()];
+    if (this.marked.length) {
+      parts.push(`--- failure lines from the middle (${this.marked.length}) ---`, this.marked.join("\n"));
+    }
+    parts.push(`--- last ${TAIL_CHARS} chars ---`, tail);
+    return parts.join("\n");
+  }
+}
+
 /** Node package runners are .cmd shims on Windows and need a shell there. */
 const SHIMMED = new Set(["npm", "npx", "yarn", "pnpm"]);
 
@@ -107,11 +195,8 @@ function spawnStage(
       windowsHide: true,
       ...(stage.env ? { env: { ...process.env, ...stage.env } } : {}),
     });
-    let out = "";
-    const append = (c: Buffer) => {
-      out += c.toString("utf8");
-      if (out.length > MAX_OUTPUT * 2) out = out.slice(-MAX_OUTPUT * 2);
-    };
+    const out = new StageOutput();
+    const append = (c: Buffer) => out.append(c.toString("utf8"));
     child.stdout.on("data", append);
     child.stderr.on("data", append);
 
@@ -123,12 +208,12 @@ function spawnStage(
         passed: code === 0,
         exitCode: code,
         durationMs: Date.now() - start,
-        output: out.trim().slice(-MAX_OUTPUT),
+        output: out.render(code === 0),
         ...(stage.scope ? { scope: stage.scope } : {}),
       });
     };
     child.on("error", (e) => {
-      out += `\n[spawn error] ${e.message}`;
+      out.append(`\n[spawn error] ${e.message}`);
       done(null);
     });
     child.on("close", (code) => done(code));
