@@ -236,6 +236,8 @@ export class TypeOrmStore implements IStore {
    * spend counter and hands back the post-increment state, so two agents finishing at
    * the same time can never both read a stale "budget left" and slip past the cap.
    */
+  // `offTask` is meaningful only for the in-memory store: here one counter carries every
+  // dollar the project spends, whether or not a task owns it.
   async addSpend(projectId: string, deltaMicroUsd: number): Promise<SpendState> {
     type SpendRow = { spentMicroUsd: string | number; budgetMicroUsd: string | number };
     const result = (await this.ds.query(

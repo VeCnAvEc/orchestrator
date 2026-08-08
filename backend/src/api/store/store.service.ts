@@ -31,6 +31,12 @@ export class StoreService implements IStore {
   private readonly runs = new Map<string, RunView>();
   private readonly events = new Map<string, EventView[]>(); // runId -> events
   private readonly skills = new Map<string, ProjectSkillView[]>(); // projectId -> skills
+  /**
+   * Money a project spent outside any task — planning. Project spend is otherwise the sum
+   * over tasks, and planning happens before the first task row exists, so without a place
+   * of its own it was simply dropped on the floor.
+   */
+  private readonly offTaskSpend = new Map<string, number>(); // projectId -> microUSD
 
   constructor() {
     this.bus.setMaxListeners(1000);
@@ -125,16 +131,22 @@ export class StoreService implements IStore {
     p.progress = tasks.length ? p.doneCount / tasks.length : 0;
     p.tokensIn = tasks.reduce((s, t) => s + t.tokensIn, 0);
     p.tokensOut = tasks.reduce((s, t) => s + t.tokensOut, 0);
-    p.costMicroUsd = tasks.reduce((s, t) => s + t.costMicroUsd, 0);
+    p.costMicroUsd =
+      tasks.reduce((s, t) => s + t.costMicroUsd, 0) + (this.offTaskSpend.get(p.id) ?? 0);
   }
 
   /**
    * Project spend is tracked on the tasks, so an increment is just a recompute here —
-   * single-threaded JS gives the atomicity Postgres needs a transaction for.
+   * single-threaded JS gives the atomicity Postgres needs a transaction for. The one
+   * exception is money no task can carry (planning, which runs before the first task
+   * exists): that is banked separately and added by `recomputeProject`.
    */
-  async addSpend(projectId: string, _deltaMicroUsd: number): Promise<SpendState> {
+  async addSpend(projectId: string, deltaMicroUsd: number, offTask = false): Promise<SpendState> {
     const p = this.projects.get(projectId);
     if (!p) throw new Error(`project ${projectId} not found`);
+    if (offTask && deltaMicroUsd) {
+      this.offTaskSpend.set(projectId, (this.offTaskSpend.get(projectId) ?? 0) + deltaMicroUsd);
+    }
     this.recomputeProject(p);
     return {
       spentMicroUsd: p.costMicroUsd,

@@ -59,8 +59,13 @@ export interface IStore {
    * Atomically add run cost to the project's spend and report the new state. The
    * Postgres implementation does this in a transaction with a row lock, so parallel
    * agents can never both slip past the project budget cap.
+   *
+   * `offTask` marks money that belongs to the project but to no task — planning, which
+   * runs before the first task row exists. Postgres keeps one counter and does not care;
+   * the in-memory store derives project spend from its tasks and needs to be told, or the
+   * amount has nowhere to live and is silently lost.
    */
-  addSpend(projectId: string, deltaMicroUsd: number): Promise<SpendState>;
+  addSpend(projectId: string, deltaMicroUsd: number, offTask?: boolean): Promise<SpendState>;
 }
 
 /** DI token for injecting the active store implementation. */

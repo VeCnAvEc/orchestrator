@@ -238,6 +238,20 @@ export class OrchestratorService implements OnModuleInit, OnModuleDestroy {
       `planner produced ${res.plan.tasks.length} tasks ($${res.costUsd.toFixed(4)}, ${res.tokensIn}/${res.tokensOut} tokens)`,
     );
 
+    // Planning is the project's money like any attempt's, so the cap has to see it. It was
+    // logged and then dropped: the spend counter every budget check reads only ever moved
+    // from `execOneAttempt`, so a project's very first agent run was free as far as the cap
+    // was concerned. Charged here rather than inside `planWithAgent` — the planner is also
+    // reachable from tests and from the fallback retry, and only the orchestrator knows
+    // which project is paying.
+    const spend = await this.store.addSpend(project.id, toMicroUsd(res.costUsd), true);
+    if (spend.exhausted) {
+      this.log.warn(
+        `project ${project.id}: planning alone reached the budget ` +
+          `($${(spend.spentMicroUsd / 1e6).toFixed(4)} ≥ $${(spend.budgetMicroUsd / 1e6).toFixed(2)})`,
+      );
+    }
+
     // Delta mode: the change proposal is the spec of record and lands in the repo
     // BEFORE any code — spec first, then the code that implements it.
     if (mode === "delta" && res.plan.proposal) {
