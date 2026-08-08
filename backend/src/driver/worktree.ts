@@ -8,7 +8,7 @@
  */
 import { spawn } from "node:child_process";
 import { rmSync, writeFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readFile, rm, rmdir, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -128,6 +128,7 @@ export async function createWorktree(
       // Somebody is still working in there (see HEARTBEAT): leave it alone and take a
       // fresh path below. Deleting it would destroy a running agent's work.
       if (await worktreeIsLive(p)) continue;
+      await unlinkSharedDeps(p);
       await git(["worktree", "remove", "--force", p], repoDir);
       await rm(p, { recursive: true, force: true }).catch(() => undefined);
     }
@@ -212,11 +213,36 @@ export async function mergeWorktree(repoDir: string, wt: Worktree): Promise<void
 }
 
 /**
+ * Break the worktree's link to the shared node_modules BEFORE anything deletes the
+ * worktree — otherwise the delete walks through it and empties the real install.
+ *
+ * `git worktree remove --force` follows a Windows junction and removes what is on the far
+ * side of it: the project's one shared `node_modules`, gutted by the first task that
+ * finishes (measured — see .claude/bugs/14). Node's own `fs.rm` unlinks the junction
+ * instead of recursing, which is why this was invisible in the parts of the teardown
+ * written in JS. Unlinking here makes the order explicit rather than relying on any
+ * deleter's treatment of reparse points.
+ *
+ * A junction is a directory entry, so Windows wants `rmdir`; POSIX symlinks want `unlink`.
+ * Both are tried, and neither touches the target.
+ */
+async function unlinkSharedDeps(worktreePath: string): Promise<void> {
+  const link = join(worktreePath, "node_modules");
+  try {
+    if (!(await lstat(link)).isSymbolicLink()) return; // a real install, not our junction
+  } catch {
+    return; // no node_modules in this worktree
+  }
+  await unlink(link).catch(() => rmdir(link).catch(() => undefined));
+}
+
+/**
  * Put a worktree away but KEEP its branch: used when a run was cut off rather than
  * rejected (turn cap, timeout, an operator stopping the project). The next attempt
  * picks the branch back up instead of redoing the work — and paying for it again.
  */
 export async function discardWorktree(repoDir: string, wt: Worktree): Promise<void> {
+  await unlinkSharedDeps(wt.path);
   await git(["worktree", "remove", "--force", wt.path], repoDir);
   await git(["worktree", "prune"], repoDir);
   await rm(wt.path, { recursive: true, force: true }).catch(() => undefined);
@@ -227,6 +253,7 @@ export async function destroyWorktree(
   repoDir: string,
   wt: Worktree,
 ): Promise<void> {
+  await unlinkSharedDeps(wt.path);
   await git(["worktree", "remove", "--force", wt.path], repoDir);
   await git(["branch", "-D", wt.branch], repoDir);
   await rm(wt.path, { recursive: true, force: true }).catch(() => undefined);
@@ -247,6 +274,7 @@ export async function pruneTaskWorktree(repoDir: string, taskId: string): Promis
   const paths = await listWorktrees(repoDir).catch(() => [] as string[]);
   for (const p of paths) {
     if (p.endsWith(`/${taskId}`) || p.endsWith(`\\${taskId}`)) {
+      await unlinkSharedDeps(p);
       await git(["worktree", "remove", "--force", p], repoDir);
       await rm(p, { recursive: true, force: true }).catch(() => undefined);
     }

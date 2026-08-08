@@ -46,6 +46,7 @@ would have to be decided first.
 | [11](11-a-stop-consumes-an-attempt.md) | A stop burns an attempt on every task in flight | fixed |
 | [12](12-gate-feedback-keeps-the-tail-and-throws-away-the-failure.md) | Gate feedback kept the passing tail, not the failure | fixed |
 | [13](13-planning-money-is-never-charged.md) | The planner's run is charged to nobody | fixed |
+| [14](14-worktree-removal-guts-the-shared-install.md) | Worktree teardown deletes node_modules through the junction | fixed |
 
 Older items that predate this folder live in [`../NEXT-PHASE.md`](../NEXT-PHASE.md) — notably
 **#15**, `writeScope` declared in the manifest and enforced nowhere, which is still open.

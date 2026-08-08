@@ -1,5 +1,5 @@
 import { mkdir, readdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { join, resolve } from "node:path";
@@ -572,6 +572,23 @@ export async function depsKey(repoDir: string): Promise<string> {
   return h.digest("hex");
 }
 
+/**
+ * Is there an actual install here, as opposed to the empty shell one gets left with?
+ *
+ * `existsSync` was the whole check, and an emptied `node_modules` passes it. Combined with
+ * an unchanged manifest hash that meant "up to date, skip" forever, so every task after the
+ * first one arrived to a directory with no packages in it and had to work that out — and pay
+ * for it — on its own turn budget (bug 14). One entry is enough to tell the two apart; the
+ * marker still decides whether the install is *stale*.
+ */
+export function hasInstall(nodeModules: string): boolean {
+  try {
+    return readdirSync(nodeModules).some((e) => e !== ".vite" && !e.startsWith(".cache"));
+  } catch {
+    return false;
+  }
+}
+
 /** Install deps in the main repo once, and again whenever package.json / lockfile change. */
 async function ensureRepoDeps(repoDir: string): Promise<void> {
   const nodeModules = join(repoDir, "node_modules");
@@ -583,7 +600,7 @@ async function ensureRepoDeps(repoDir: string): Promise<void> {
   } catch {
     /* first install */
   }
-  if (existsSync(nodeModules) && prev === key) return; // up to date
+  if (hasInstall(nodeModules) && prev === key) return; // up to date
   await npmInstall(repoDir);
   await writeFile(marker, key, "utf8").catch(() => undefined);
 }
