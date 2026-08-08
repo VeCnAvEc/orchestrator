@@ -3,17 +3,25 @@
 > These features target the **orchestrator app itself** (NestJS backend + React frontend),
 > not any target project it builds.
 
-## STATUS (updated 2026-08-03)
+## STATUS (updated 2026-08-08)
 
-**Bugs 0a, 0b and items #1–#14 are shipped. #15, #16 and #17 are OPEN.**
+**Bugs 0a, 0b and items #1–#14 are shipped. Of the three that were open, only #15 still is.**
 - **#15** — `writeScope` is declared in the manifest and enforced nowhere; read it before
-  trusting role boundaries.
+  trusting role boundaries. **Still open.**
 - **#16** — a hard-killed daemon leaves live agents whose worktree the next attempt deletes.
-  It cost a finished task's work on the arbitrage run. **Until it is fixed: press Stop on the
-  board before restarting the API during a real run.**
-- **#17** — the money cap is checked above the gate verdict, so an attempt that finished and
-  passed every stage is failed and never merged. $13.15 of green, verified work discarded in
-  one go on the arbitrage run. The cheapest real bug on this list to fix.
+  **Fixed** in `fe05eb9` (the attempt holds its checkout for as long as it runs —
+  `worktree.hold()` in `supervisor.ts`, `test/worktree-hold.test.ts`), written up as
+  [bug 03](bugs/03-killed-daemon-deletes-live-worktree.md). Pressing Stop before restarting
+  the API mid-run is still the polite thing to do — it is no longer the thing standing
+  between you and losing a task's work.
+- **#17** — the money cap was checked above the gate verdict, so an attempt that finished and
+  passed every stage was failed and never merged. **Fixed** in `fe05eb9`: `decide()` banks a
+  verified result before any cap check, since the money is already spent by then. Written up
+  with the full evidence as [bug 01](bugs/01-cap-discards-verified-work.md).
+
+  Both were listed as open here because this file was written the same day the fix landed and
+  never revisited. If you are reading it for what to work on, trust
+  [`bugs/README.md`](bugs/README.md) — it is maintained per run.
 
 Shipped after #14, on the same branch (`feat/backlog-12-13-14`):
 - **The model on every task card** — `task.model` is stamped when an attempt starts and
