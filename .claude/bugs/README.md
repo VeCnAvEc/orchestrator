@@ -48,6 +48,8 @@ would have to be decided first.
 | [13](13-planning-money-is-never-charged.md) | The planner's run is charged to nobody | fixed |
 | [14](14-worktree-removal-guts-the-shared-install.md) | Worktree teardown deletes node_modules through the junction | fixed |
 | [15](15-a-single-run-can-blow-past-the-task-cap.md) | One run spent 78% past the task cap; nothing checks until it ends | open |
+| [16](16-a-leaked-hold-burns-six-attempts-in-ninety-seconds.md) | A leaked hold made a task unrunnable; 6 attempts died in 91s | open |
+| [17](17-the-gate-never-starts-the-application.md) | Every stage green, four reasons the app cannot boot | open |
 
 Older items that predate this folder live in [`../NEXT-PHASE.md`](../NEXT-PHASE.md) — notably
 **#15**, `writeScope` declared in the manifest and enforced nowhere, which is still open.
